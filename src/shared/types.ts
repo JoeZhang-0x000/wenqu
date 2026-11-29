@@ -1,8 +1,8 @@
 import type { PaperRepo, RepoRef } from './repo.js';
 
-export type AgentBackend = 'pi' | 'claude' | 'codex' | 'dsh';
-export const AGENT_BACKENDS: AgentBackend[] = ['claude', 'codex', 'pi', 'dsh'];
-/** The CLIs that can pass an image on to their model. dsh has no way to attach one. */
+export type AgentBackend = 'pi' | 'claude' | 'codex' | 'dsh' | 'agy';
+export const AGENT_BACKENDS: AgentBackend[] = ['claude', 'codex', 'pi', 'dsh', 'agy'];
+/** The CLIs that can pass an image on to their model. dsh has no way to attach one, and agy's print mode takes text only. */
 export const IMAGE_BACKENDS: AgentBackend[] = ['claude', 'codex', 'pi'];
 
 /** Images a user can attach to one assistant message. */

@@ -33,7 +33,11 @@ export function defaultSettings(): Settings {
     vaultPath: defaultVaultPath(),
     uiLanguage: 'auto',
     fontSize: 'medium',
-    agent: { backend: 'claude', models: { pi: '', claude: '', codex: '', dsh: '' }, thinking: { pi: '', claude: '', codex: '', dsh: '' } },
+    agent: {
+      backend: 'claude',
+      models: { pi: '', claude: '', codex: '', dsh: '', agy: '' },
+      thinking: { pi: '', claude: '', codex: '', dsh: '', agy: '' },
+    },
     podcast: {
       language: getLocale(),
       style: 'conversational',

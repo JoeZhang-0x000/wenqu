@@ -26,7 +26,7 @@ After an answer, the agent can offer a few follow-up questions as buttons under 
 | Model | Any time | `codex debug models`, `pi --list-models`, and the aliases in `claude --help` |
 | Thinking level | Any time | The CLI's help or model list, per model where it reports them |
 
-Claude Code has no command for listing models, so only the aliases named in its help appear, along with anything in your settings' `model` and `availableModels`. DeepSeek Harness has no such command either, so its models are a fixed list, and you can type another. If `dsh` isn't on your `PATH`, the CLI inside the macOS app is used. Its headless mode doesn't see a key saved in the app, so set `DEEPSEEK_API_KEY` in the environment you start Wenqu from.
+Claude Code has no command for listing models, so only the aliases named in its help appear, along with anything in your settings' `model` and `availableModels`. DeepSeek Harness has no such command either, so its models are a fixed list, and you can type another. If `dsh` isn't on your `PATH`, the CLI inside the macOS app is used. Its headless mode doesn't see a key saved in the app, so set `DEEPSEEK_API_KEY` in the environment you start Wenqu from. Antigravity lists a model once for each thinking level, so Wenqu shows each model once and puts its levels in the thinking menu. Sign in by running `agy` once before using it. It can't take images, because its print mode only accepts text, and each run is deleted from agy's saved conversations when it ends.
 
 The agent settings choose what blog posts and podcast scripts use, and the defaults for new chats.
 
@@ -165,7 +165,7 @@ The project was first called Paper2Podcast. Settings in `~/.config/paper2podcast
 flowchart LR
     A[PDF / arXiv] --> B[pdf.js extracts text and figures]
     B --> V[(Local vault)]
-    V --> C[Agent CLI<br/>Claude Code / Codex / pi / dsh]
+    V --> C[Agent CLI<br/>Claude Code / Codex / pi / dsh / agy]
     C --> D[Questions]
     C --> E[Blog posts]
     C --> F[Podcast script]
@@ -180,7 +180,7 @@ Paper content is sent to the agent service you choose, and so are the parts of a
 ## Security
 
 - **Local only.** The server listens on `127.0.0.1` and rejects requests from other Hosts and Origins, so malicious websites can't reach it through your browser.
-- **Papers are untrusted data.** A PDF may contain prompt injection, so agents run in an empty temporary directory. Claude Code, pi and DeepSeek Harness have all tools disabled, and Codex uses a read-only sandbox. Codex has no option to disable tools completely, so it can still read local files, but it can't write to them and has no network access by default.
+- **Papers are untrusted data.** A PDF may contain prompt injection, so agents run in an empty temporary directory. Claude Code, pi, DeepSeek Harness and Antigravity have all tools disabled, and Codex uses a read-only sandbox. Antigravity always keeps its `manage_task` tool, which only manages background tasks, and a run with no other tools can't start one. Every tool use also needs approval, which its print mode turns down. Codex has no option to disable tools completely, so it can still read local files, but it can't write to them and has no network access by default.
 - **The assistant can only ask.** Its agent has no tools either. It writes down what it wants to do, and the server checks the request, describes it to you from the app's own data, and runs only what you approve. A paper with hidden instructions can at most put a request in front of you, so read the card before approving. Your library's details go to the agent service without asking. Searching arXiv or the web doesn't ask first either, so a query could carry a little text from something the assistant has read; every query is shown in the chat, and goes only to arXiv or the search engine. It opens a web page without asking only when the address is on a site you wrote, or came exactly as it is from a search result or a page it opened, so it can't make up an address that carries your data away without a card. Pages are opened by the server, never on this computer or your local network, and what they say reaches the agent as data, like a paper.
 - **Repositories are untrusted too.** A linked repository is only fetched when you click, only from `https://github.com/<owner>/<repo>` with both parts strictly checked, and never with a shell. Clones are bare, with no working tree, so its symlinks and hooks can't do anything, and files are read out of git's object store. The agent has no shell or real tools: it can only ask the server to list, read or search that one repository at that one commit, and it can't choose another repository or a URL. Results reach it marked as data, but a README addressed to an AI can still sway its answer, so treat answers with the same care as the repository itself. What it reads goes to your agent service, so don't link anything you wouldn't send there. Your git settings still apply, so a private repository your git can reach can be linked.
 - **Output is sanitized.** Agent output passes through DOMPurify before rendering, and only the app's own images load, which stops content from leaking through remote image URLs.

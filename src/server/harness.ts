@@ -83,6 +83,46 @@ export function parseDshDefaultModel(config: string): string | undefined {
   return config.match(/id: agent-default-model\n[\s\S]*?\n\s+model: (\S+)/)?.[1];
 }
 
+const AGY_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+const AGY_LEVEL = new RegExp(`-(${AGY_EFFORTS.join('|')})$`);
+
+/** `agy models` prints a slug and a label per line, separated by a tab. */
+const agyRows = (text: string) =>
+  text
+    .split('\n')
+    .map((line) => line.split('\t').map((col) => col.trim()))
+    .filter((cols) => cols.length >= 2 && cols[0] && !/\s/.test(cols[0]));
+
+/** `gemini-3.8-flash-high` is `gemini-3.8-flash` at the level `high`. */
+const agySplit = (slug: string): { model: string; effort?: string } => {
+  const level = slug.match(AGY_LEVEL);
+  return level ? { model: slug.slice(0, -level[0].length), effort: level[1] } : { model: slug };
+};
+
+/**
+ * agy lists each model once per thinking level, as in `gemini-3.8-flash-high  Gemini 3.8 Flash (High)`.
+ * `--model` also takes the name without its level, alongside `--effort`, so the levels are gathered
+ * under that name.
+ */
+export function parseAgyModels(text: string): AgentModel[] {
+  const models = new Map<string, AgentModel>();
+  for (const [slug, label] of agyRows(text)) {
+    const { model, effort } = agySplit(slug);
+    const entry = models.get(model) ?? { id: model, label: effort ? label.replace(/\s*\([^)]*\)$/, '') : label, efforts: [] };
+    if (effort && !entry.efforts.includes(effort)) entry.efforts.push(effort);
+    models.set(model, entry);
+  }
+  for (const entry of models.values()) entry.efforts.sort((a, b) => AGY_EFFORTS.indexOf(a) - AGY_EFFORTS.indexOf(b));
+  return [...models.values()];
+}
+
+/** agy saves the model picked with /model by its label, such as `Gemini 4 Neon (Medium)`. */
+export function agyDefaultModel(list: string, saved: unknown): string | undefined {
+  if (typeof saved !== 'string' || !saved) return undefined;
+  const row = agyRows(list).find(([slug, label]) => label === saved || slug === saved);
+  return row ? agySplit(row[0]).model : saved;
+}
+
 /** The first top-level `key = "value"` in a TOML file, ignoring anything under a [section]. */
 export function readTomlString(toml: string, key: string): string | undefined {
   const top = toml.split(/^\s*\[/m)[0];
@@ -139,6 +179,14 @@ const CATALOGS: Record<AgentBackend, () => Promise<Catalog>> = {
     const { out } = await capture(agentCommand('dsh'), ['--profile', 'headless', '--dump-config'], 15_000);
     const efforts = ['off', 'high', 'max'];
     return { models: ['deepseek-v4-flash', 'deepseek-v4-pro'].map((id) => named(id, efforts)), defaultModel: parseDshDefaultModel(out), efforts };
+  },
+  async agy() {
+    const settings = readJson(join(homedir(), '.gemini', 'antigravity-cli', 'settings.json'));
+    const { ok, out } = await capture('agy', ['models'], 20_000);
+    const models = ok ? parseAgyModels(out) : [];
+    const defaultModel = agyDefaultModel(ok ? out : '', settings.model);
+    // `--effort` alone applies to the default model, so it offers that model's levels.
+    return { models, defaultModel, efforts: models.find((m) => m.id === defaultModel)?.efforts ?? [] };
   },
 };
 
