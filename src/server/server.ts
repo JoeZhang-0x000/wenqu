@@ -15,6 +15,7 @@ import {
   type AgentBackend,
   type Blog,
   type CollectionMode,
+  type CollectionSummary,
   type CoverPlan,
   type PaperFigure,
   type PaperSummary,
@@ -38,7 +39,7 @@ import { PDFJS_DIR, pageMarkedText } from './pdf.js';
 import { blogPrompt, collectionSource, paperSource, parseTagReply, scriptPrompt, tagsPrompt, type SourceFigure } from './prompts.js';
 import { RepoStore, type RepoStoreOptions } from './repo.js';
 import { REPO_LINKS_VERSION, rankRepoCandidates, readPdfLinks, type PdfLink } from './repo-detect.js';
-import type { AssistantPaper } from './prompts.js';
+import type { AssistantCollection, AssistantPaper } from './prompts.js';
 import { parseScript } from './script.js';
 import { Assistant } from './assistant.js';
 import { BadRequest, NotFound, Vault, newOutputId } from './vault.js';
@@ -854,6 +855,8 @@ export function createApp({ config, devOrigin, restart, repos: repoOptions }: Ap
     return repos.reader({ owner: repo.owner, name: repo.name, sha: repo.sha });
   };
 
+  const NO_TEXT = '(This PDF has no extractable text, as with a scanned document, so only its details above are known.)';
+
   /** What a chat beside a paper sees of it. A paper without text can still be tagged, corrected and so on. */
   const paperFor = (paperId: string): AssistantPaper => {
     let meta: PaperSummary;
@@ -864,11 +867,32 @@ export function createApp({ config, devOrigin, restart, repos: repoOptions }: Ap
       throw err;
     }
     const pages = vault.readPages(paperId);
-    const { text, truncated } = pages.join('').trim()
-      ? pageMarkedText(pages, MAX_PAPER_CHARS)
-      : { text: '(This PDF has no extractable text, as with a scanned document, so only its details above are known.)', truncated: false };
+    const { text, truncated } = pages.join('').trim() ? pageMarkedText(pages, MAX_PAPER_CHARS) : { text: NO_TEXT, truncated: false };
     const repo = meta.repo?.enabled ? { owner: meta.repo.owner, name: meta.repo.name, sha: meta.repo.sha } : undefined;
     return { id: paperId, meta, text, truncated, ...(repo ? { repo } : {}) };
+  };
+
+  /** What a chat inside a collection sees: every paper in it, sharing the room one paper would have. */
+  const collectionFor = (collectionId: string): AssistantCollection => {
+    let collection: CollectionSummary;
+    try {
+      collection = vault.getCollection(collectionId);
+    } catch (err) {
+      if (err instanceof NotFound) return { id: collectionId, missing: true };
+      throw err;
+    }
+    const budget = Math.floor(MAX_PAPER_CHARS / Math.max(1, collection.papers.filter((p) => p.textChars >= 50).length));
+    const papers = collection.papers.map((meta) => {
+      const pages = vault.readPages(meta.id);
+      return { meta, ...(pages.join('').trim() ? pageMarkedText(pages, budget) : { text: NO_TEXT, truncated: false }) };
+    });
+    return {
+      id: collection.id,
+      title: collection.title,
+      papers,
+      blogs: vault.listBlogs(collection.id).map((b) => b.title),
+      podcasts: vault.listPodcasts(collection.id).map((e) => e.title),
+    };
   };
 
   /** A chat beside the paper may be reading its repository. */
@@ -947,6 +971,7 @@ export function createApp({ config, devOrigin, restart, repos: repoOptions }: Ap
     startPodcast,
     synthesize: synthesizeScript,
     paperFor,
+    collectionFor,
     repoReader: readerFor,
   });
 
@@ -956,14 +981,17 @@ export function createApp({ config, devOrigin, restart, repos: repoOptions }: Ap
     return harness;
   };
 
-  /** `?paper=<id>` lists only the chats beside that paper, after moving over any from before they could act. */
+  /**
+   * `?paper=<id>` lists only the chats beside that paper, after moving over any from before they could act.
+   * Given a collection's id, it lists the chats inside that collection.
+   */
   api.get('/assistant/sessions', (req, res) => {
     const paperId = typeof req.query.paper === 'string' ? req.query.paper : undefined;
-    if (paperId) vault.migrateChats(paperId, config.get().agent.backend);
+    if (paperId && !isCollectionId(paperId)) vault.migrateChats(paperId, config.get().agent.backend);
     res.json(assistant.list({ paperId }));
   });
   api.get('/assistant/sessions/:id', (req, res) => res.json(assistant.get(req.params.id)));
-  /** With `paper`, the chat sits beside that paper, and `selection` and `page` quote it. */
+  /** With `paper`, the chat sits beside that paper, and `selection` and `page` quote it. With a collection's id, it sits inside that collection. */
   api.post('/assistant/sessions', withImages, (req, res) => {
     const { message, harness, model, thinking, paper, selection, page, images } = req.body ?? {};
     if (paper !== undefined && typeof paper !== 'string') throw new BadRequest(t('请求无效'));
