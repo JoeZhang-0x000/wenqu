@@ -415,11 +415,12 @@ export interface ArxivHit extends ArxivMeta {
 
 /**
  * `catalog` only looks at the library's details (titles, authors, abstracts) or this chat's own requests,
- * `read` looks inside papers, `write` changes the library, `external` only asks arXiv, and `repo` reads
- * the repository linked to the paper a reader chat is about, at its pinned commit.
+ * `read` looks inside papers, `write` changes the library, `external` only asks arXiv, `web` searches the
+ * web or opens a public page, and `repo` reads the repository linked to the paper a reader chat is about,
+ * at its pinned commit.
  * Whether an action waits for the user follows from this, never from the agent.
  */
-export type AssistantAccess = 'catalog' | 'read' | 'write' | 'external' | 'repo';
+export type AssistantAccess = 'catalog' | 'read' | 'write' | 'external' | 'web' | 'repo';
 export type AssistantActionStatus = 'pending' | 'approved' | 'running' | 'done' | 'failed' | 'rejected' | 'canceled';
 
 export interface AssistantAction {

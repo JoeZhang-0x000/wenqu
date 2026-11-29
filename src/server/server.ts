@@ -28,6 +28,7 @@ import { runAgent } from './agents.js';
 import { detectAgents } from './harness.js';
 import { applyUpdate, updateStatus } from './update.js';
 import { importArxiv, lookupArxiv, searchArxiv } from './arxiv.js';
+import { fetchPage, searchWeb } from './web.js';
 import { Config, expandHome, repoCacheDir } from './config.js';
 import { chooseCover, locateFirstFigurePage, pickCoverFigure } from './cover.js';
 import { DoubaoError, synthesizePodcast } from './doubao.js';
@@ -940,6 +941,8 @@ export function createApp({ config, devOrigin, restart, repos: repoOptions }: Ap
     searchArxiv,
     lookupArxiv,
     importArxiv,
+    searchWeb,
+    fetchPage,
     startBlog,
     startPodcast,
     synthesize: synthesizeScript,

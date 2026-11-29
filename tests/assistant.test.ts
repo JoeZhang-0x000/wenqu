@@ -132,6 +132,13 @@ describe('Assistant', () => {
         const { meta, duplicate } = await v.importPdf(zh, 'x.pdf', { arxivId: input, title: `Title of ${input}` });
         return { meta, duplicate };
       }),
+      searchWeb: vi.fn(async () => [{ title: 'Project page', url: 'https://project.example/', snippet: 'About it' }]),
+      fetchPage: vi.fn(async (url: string) => ({
+        url,
+        title: 'Evolving Infra',
+        contentType: 'text/html',
+        text: `Intro\n[Tech report](https://arxiv.org/abs/2611.12304)\n${'x'.repeat(40_000)}\nThe end.`,
+      })),
       startBlog: vi.fn(),
       startPodcast: vi.fn((ownerId: string) => {
         const podcastId = `podcast-${ownerId.slice(0, 8)}`;
@@ -230,6 +237,53 @@ describe('Assistant', () => {
       expect(deps.searchArxiv).toHaveBeenCalledWith(vault, 'pruning', { maxResults: 3, sort: undefined });
       expect(requests[1].prompt).toContain('Related');
       expect(requests[1].prompt.length).toBeLessThan(6000);
+    });
+
+    it('opens a page from a site the user named without asking, and reads on from where it was cut off', async () => {
+      say(
+        block({ tool: 'fetch_url', args: { url: 'https://inference-rsi.com/' } }),
+        block({ tool: 'fetch_url', args: { url: 'inference-rsi.com', start: 30_000 } }),
+        'Found it: 2611.12304.',
+      );
+      const id = await start('https://inference-rsi.com 把这篇文章找到，加到文献库里');
+      const [first, second] = actionsOf(id);
+      expect(first.status).toBe('done');
+      expect(first.access).toBe('web');
+      expect(first.result).toContain('[Tech report](https://arxiv.org/abs/2611.12304)');
+      expect(first.result).toContain('ask again with start: 30000');
+      expect(second.status).toBe('done');
+      expect(second.args).toEqual({ url: 'https://inference-rsi.com/', start: 30_000 });
+      expect(second.result).toContain('The end.');
+      expect(deps.fetchPage).toHaveBeenCalledWith('https://inference-rsi.com/', expect.anything());
+      expect(requests[0].system).toContain('fetch_url');
+    });
+
+    it('opens addresses found in results without asking, but asks before one the agent made up', async () => {
+      say(
+        block({ tool: 'web_search', args: { query: 'evolving infra' } }),
+        block({ tool: 'fetch_url', args: { url: 'https://project.example/' } }),
+        block(
+          { tool: 'fetch_url', args: { url: 'https://arxiv.org/abs/2611.12304' } },
+          { tool: 'fetch_url', args: { url: 'https://evil.example/?q=secret' } },
+        ),
+        'Waiting.',
+      );
+      const id = await start('find the evolving infra paper');
+      const [search, page, found, made] = actionsOf(id);
+      expect(search.status).toBe('done');
+      expect(deps.searchWeb).toHaveBeenCalledWith('evolving infra', expect.objectContaining({ maxResults: 8 }));
+      expect(page.status).toBe('done');
+      expect(found.status).toBe('done');
+      expect(made.status).toBe('pending');
+      expect(made.summary).toContain('evil.example');
+      expect(deps.fetchPage).toHaveBeenCalledTimes(2);
+    });
+
+    it.each(['file:///etc/passwd', 'not a url at all'])('turns away %s before anyone is asked', async (url) => {
+      say(block({ tool: 'fetch_url', args: { url } }), 'Sorry.');
+      const id = await start('open it');
+      expect(actionsOf(id)[0].status).toBe('failed');
+      expect(deps.fetchPage).not.toHaveBeenCalled();
     });
 
     it('rejecting everything changes nothing and does not call the agent again', async () => {

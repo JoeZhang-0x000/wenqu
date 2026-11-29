@@ -35,6 +35,7 @@ import { assistantPrompt, type AssistantPaper } from './prompts.js';
 import { RepoToolError, type RepoReader } from './repo.js';
 import { lineArg, runRepoTool } from './repo-chat.js';
 import { BadRequest, NotFound, newOutputId, withoutArxivVersion, type Vault } from './vault.js';
+import { WebError, type WebHit, type WebPage } from './web.js';
 
 /** One request from the user, including every read and retry the agent needs along the way. */
 const MAX_STEPS = 12;
@@ -43,6 +44,7 @@ const MAX_COLLECTION_PAPERS = 12;
 const MAX_LISTED_PAPERS = 200;
 const MAX_READ_CHARS = 30_000;
 const MAX_SEARCH_RESULTS = 25;
+const MAX_WEB_RESULTS = 15;
 /** A passage selected in the PDF, quoted along with a question. */
 const MAX_SELECTION_CHARS = 4000;
 /** Earlier images beyond these are mentioned to the agent, but not shown again. */
@@ -59,6 +61,8 @@ export interface AssistantDeps {
   searchArxiv(vault: Vault, query: string, options: { maxResults?: number; sort?: 'relevance' | 'recent' }): Promise<ArxivHit[]>;
   lookupArxiv(vault: Vault, inputs: string[]): Promise<ArxivLookup[]>;
   importArxiv(vault: Vault, input: string, signal?: AbortSignal): Promise<{ meta: { id: string; title: string }; duplicate: boolean }>;
+  searchWeb(query: string, options: { maxResults?: number; signal?: AbortSignal }): Promise<WebHit[]>;
+  fetchPage(url: string, signal?: AbortSignal): Promise<WebPage>;
   startBlog(ownerId: string, body: Record<string, unknown>): { job: Job; blogId: string };
   startPodcast(ownerId: string, body: Record<string, unknown>): { job: Job; podcastId: string };
   synthesize(ownerId: string, podcastId: string): Job;
@@ -78,6 +82,8 @@ type Args = Record<string, unknown>;
 
 interface Prepared {
   args: Args;
+  /** Waits for the user whatever the tool's access, for a request that is riskier than the tool usually is. */
+  ask?: boolean;
   summary: string;
   details?: AssistantAction['details'];
   options?: AssistantAction['options'];
@@ -555,7 +561,7 @@ export class Assistant {
         continue;
       }
       try {
-        const prepared = await tool.prepare(call.args, ctx);
+        const { ask, ...prepared } = await tool.prepare(call.args, ctx);
         // Cards stay open across messages, so an agent may ask again for what's already waiting.
         if (pending.some((a) => a.tool === call.tool && JSON.stringify(a.args) === JSON.stringify(prepared.args))) continue;
         actions.push({
@@ -563,10 +569,10 @@ export class Assistant {
           tool: call.tool,
           access: tool.access,
           ...prepared,
-          status: this.needsApproval(tool.access, session) ? 'pending' : 'approved',
+          status: ask || this.needsApproval(tool.access, session) ? 'pending' : 'approved',
         });
       } catch (err) {
-        if (!(err instanceof ToolError || err instanceof NotFound || err instanceof BadRequest)) throw err;
+        if (!(err instanceof ToolError || err instanceof WebError || err instanceof NotFound || err instanceof BadRequest)) throw err;
         actions.push(failed(call.tool, call.args, (err as Error).message, tool.access));
       }
     }
@@ -830,6 +836,45 @@ export class Assistant {
             sort: args.sort as 'relevance' | 'recent' | undefined,
           });
           return { result: JSON.stringify(hits.map(describeHit)), note: t('{count} 篇论文', { count: hits.length }), hits };
+        },
+      },
+
+      web_search: {
+        access: 'web',
+        doc: `Searches the web, for pages that aren't on arXiv, or to find a paper, project page or code from a description. Results have a title, address and snippet. This changes nothing. args: query, max_results? (1-${MAX_WEB_RESULTS}, default 8).`,
+        prepare: (args) => {
+          const query = requireString(args, 'query', 500);
+          return { args: defined({ query, max_results: intArg(args, 'max_results', 1, MAX_WEB_RESULTS) }), summary: t('搜索网页：{query}', { query }) };
+        },
+        run: async (args, ctx) => {
+          const hits = await this.deps.searchWeb(args.query as string, { maxResults: (args.max_results as number | undefined) ?? 8, signal: ctx.signal });
+          return { result: JSON.stringify(hits), note: t('{count} 条结果', { count: hits.length }) };
+        },
+      },
+
+      fetch_url: {
+        access: 'web',
+        doc: `Opens a web page or PDF and returns its text, with links written as [text](address), up to ${MAX_READ_CHARS} characters per call. Use it for a link the user gives you or a web_search result, for example to find a paper's arXiv id on its project page, then add it with add_arxiv. This changes nothing. An address that isn't in the user's messages or an earlier web result waits for the user's approval. args: url, start? (the character to continue from, which a cut-off result tells you).`,
+        prepare: (args, ctx) => {
+          const url = webAddress(requireString(args, 'url', 2000));
+          const start = intArg(args, 'start', 0, 100_000_000);
+          return {
+            args: defined({ url: url.href, start: start || undefined }),
+            ask: !knownAddress(url, ctx.session),
+            summary: t('打开网页：{url}', { url: clip(readableAddress(url), 120) }),
+          };
+        },
+        run: async (args, ctx) => {
+          const page = await this.deps.fetchPage(args.url as string, ctx.signal);
+          const start = (args.start as number | undefined) ?? 0;
+          const end = start + MAX_READ_CHARS;
+          const body = page.text.slice(start, end);
+          const head = [`Address: ${page.url}`, page.title ? `Title: ${page.title}` : '', `Type: ${page.contentType}`, start ? `From character ${start} of ${page.text.length}.` : ''];
+          const tail = end < page.text.length ? `\n[Cut off at character ${end} of ${page.text.length}. To read on, ask again with start: ${end}.]` : '';
+          return {
+            result: `${head.filter(Boolean).join('\n')}\n\n${body || '(Nothing readable here.)'}${tail}`,
+            note: page.title ? clip(page.title, 120) : undefined,
+          };
         },
       },
 
@@ -1247,6 +1292,62 @@ function readImages(value: unknown, harness: AgentBackend): DecodedImage[] {
     if (data.length > MAX_IMAGE_BYTES) throw new BadRequest(t('图片太大了，最大 {size} MB', { size: MAX_IMAGE_BYTES / 1024 / 1024 }));
     return { data, ext };
   });
+}
+
+/** Checks only the form. Whether it's a public address is checked when it's opened, and at every redirect. */
+function webAddress(input: string): URL {
+  let url: URL;
+  try {
+    url = new URL(/^[a-z][a-z0-9+.-]*:/i.test(input) ? input : `https://${input}`);
+  } catch {
+    throw new ToolError(`"${input}" is not a web address.`);
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new ToolError('Only http and https addresses can be opened.');
+  url.hash = '';
+  return url;
+}
+
+/** How an address is shown on a card, without the scheme and with non-Latin text readable. */
+function readableAddress(url: URL): string {
+  const short = url.href.replace(/^https?:\/\//, '').replace(/\/$/, '');
+  try {
+    return decodeURI(short);
+  } catch {
+    return short;
+  }
+}
+
+const URLS = /https?:\/\/[^\s<>()[\]{}"'`，。、；：！？（）【】《》]+/gi;
+/** A host written on its own, such as "example.com", but not the end of an email address. */
+const HOSTS = /(?<![\w@.-])(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}(?![\w-])/gi;
+const bareHost = (host: string) => host.toLowerCase().replace(/^www\./, '');
+
+function parsedUrls(text: string): URL[] {
+  return [...text.matchAll(URLS)].flatMap(([raw]) => {
+    try {
+      const url = new URL(raw.replace(/[.,;:!?]+$/, ''));
+      url.hash = '';
+      return [url];
+    } catch {
+      return [];
+    }
+  });
+}
+
+/**
+ * An address the agent found, rather than made up, needs no approval: any page on a site the user
+ * wrote, or exactly an address from an earlier search result or page. One the agent wrote itself
+ * could carry what it read out to someone else, if something it read had told it to.
+ */
+function knownAddress(url: URL, session: AssistantSession): boolean {
+  const said = session.messages.filter((m) => m.role === 'user').map((m) => m.content).join('\n');
+  const hosts = new Set([...parsedUrls(said).map((u) => u.hostname), ...[...said.matchAll(HOSTS)].map(([host]) => host)].map(bareHost));
+  if (hosts.has(bareHost(url.hostname))) return true;
+  const found = session.messages
+    .flatMap((m) => m.actions ?? [])
+    .filter((a) => (a.tool === 'web_search' || a.tool === 'fetch_url') && a.status === 'done' && a.result)
+    .flatMap((a) => parsedUrls(a.result as string).map((u) => u.href));
+  return found.includes(url.href);
 }
 
 function pendingActions(session: AssistantSession): AssistantAction[] {
