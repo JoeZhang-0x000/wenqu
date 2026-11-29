@@ -64,7 +64,7 @@ In the library, click **Make collection**, select 2 to 12 papers, then choose a 
 
 Citations show which paper and page each claim came from.
 
-A collection also works like a notebook. The chat beside its paper list is the assistant again, this time with every paper in the collection open in front of it. It answers across all of them, compares them, and cites each claim as paper and page, such as **2·p.5**, which opens that paper at that page. Ask it to find related work and add it to the collection, take a paper out, or write a post or episode about the whole collection. Changes still wait for your approval. Its chats appear on the **Assistant** page too, marked with their collection.
+A collection also works like a notebook. Its page opens on an overview of its papers; the numbered tabs above it switch to reading any one of them, with the chat staying on the right. The chat is the assistant again, this time with every paper in the collection open in front of it. It answers across all of them, compares them, and cites each claim as paper and page, such as **2·p.5**, which opens that paper at that page on the left. Select a passage in one of the papers to ask about it, as in the reader. Ask it to find related work and add it to the collection, take a paper out, or write a post or episode about the whole collection. Changes still wait for your approval. Its chats appear on the **Assistant** page too, marked with their collection.
 
 ### Tags
 
@@ -85,7 +85,7 @@ Open **Assistant** in the sidebar. It works across your entire library; the chat
 - "Which papers don't have a podcast yet? Write a short script for each."
 - "The authors on this paper are wrong. They should be…"
 
-Nothing happens to your library without you. Each request shows up as a card written by the app, not by the agent, listing exactly what will happen, including the old and new values of an edit. A batch needs one approval, and you can untick any part of it. You can also change a generation's style, language and length right on the card. Cards stay open while you keep talking, so you can ask about one before deciding. If an approved action fails or is interrupted, **Retry** runs it again as approved.
+Nothing happens to your library without you. Each request shows up as a card written by the app, not by the agent, listing exactly what will happen, including the old and new values of an edit. A batch needs one approval, and you can untick any part of it. You can also change a generation's style, language and length right on the card. The agent that writes a post or episode doesn't see the chat, so the card for one also shows its brief: what you settled in the chat about the angle, the audience and what to cover, written by the assistant. You can rewrite or clear it before approving. If the chat opened web pages you want it to draw on, the card lists them, and their text goes to the writer as reference material. Cards stay open while you keep talking, so you can ask about one before deciding. If an approved action fails or is interrupted, **Retry** runs it again as approved.
 
 | Action | Approval |
 |---|---|
