@@ -154,6 +154,17 @@ describe('Assistant', () => {
         return { job, podcastId };
       }),
       synthesize: vi.fn(),
+      paperFor: vi.fn((id: string) => ({ id, meta: vault.getPaper(id), text: vault.readPages(id).join('\n'), truncated: false })),
+      collectionFor: vi.fn((id: string) => {
+        try {
+          const collection = vault.getCollection(id);
+          const papers = collection.papers.map((meta) => ({ meta, text: vault.readPages(meta.id).map((page, i) => `[p.${i + 1}]\n${page}`).join('\n'), truncated: false }));
+          return { id, title: collection.title, papers, blogs: [], podcasts: [] };
+        } catch {
+          return { id, missing: true as const };
+        }
+      }),
+      repoReader: vi.fn(),
     };
     assistant = new Assistant(deps);
   });
@@ -1196,6 +1207,114 @@ describe('Assistant', () => {
       release('Hello.');
       await idle(sessionId);
       assistant.remove(sessionId);
+      expect(assistant.list()).toEqual([]);
+    });
+  });
+
+  describe('a collection as a notebook', () => {
+    let other: string;
+    let collectionId: string;
+    const open = async (message = 'compare them') => {
+      const { sessionId } = assistant.create(message, 'claude', '', '', { paperId: collectionId });
+      await idle(sessionId);
+      return sessionId;
+    };
+
+    beforeEach(async () => {
+      other = (await vault.importPdf(readFileSync(join(__dirname, 'fixtures', 'figures.pdf')), 'figures.pdf')).meta.id;
+      collectionId = vault.createCollection('Weekly', [paperId, other]).id;
+    });
+
+    it('sees every paper in it, numbered, and records them on the reply for its citations', async () => {
+      say('They differ [2:p.1].');
+      const id = await open();
+      const { system, prompt } = requests[0];
+      expect(system).toContain(`The collection's id is "${collectionId}"`);
+      expect(system).toContain(`1. ${JSON.stringify(vault.getPaper(paperId).title)} (id "${paperId}"`);
+      expect(system).toContain(`2. ${JSON.stringify(vault.getPaper(other).title)} (id "${other}"`);
+      expect(system).toContain('[n:p.N]');
+      expect(system).toContain('update_collection');
+      expect(prompt).toContain('<paper n="1"');
+      expect(prompt).toContain('<paper n="2"');
+      expect(lastMessage(id)).toMatchObject({ content: 'They differ [2:p.1].', sources: [paperId, other] });
+      expect(assistant.list({ paperId: collectionId })).toMatchObject([{ id, paperId: collectionId, paperTitle: 'Weekly' }]);
+      expect(assistant.list({ paperId })).toEqual([]);
+    });
+
+    it('reads its own papers without asking, but still asks before reading others', async () => {
+      const outside = (await vault.importPdf(zh, 'zh.pdf')).meta.id;
+      say(block({ tool: 'read_paper', args: { paper: other } }, { tool: 'read_paper', args: { paper: outside } }));
+      const id = await open();
+      expect(actionsOf(id).map((a) => a.status)).toEqual(['done', 'pending']);
+    });
+
+    it('reads the paper a chat sits beside without asking', async () => {
+      say(block({ tool: 'read_paper', args: { paper: paperId, from_page: 1, to_page: 1 } }), 'Read.');
+      const { sessionId } = assistant.create('read it', 'claude', '', '', { paperId });
+      await idle(sessionId);
+      expect(actionsOf(sessionId)[0].status).toBe('done');
+    });
+
+    it('adds a paper it finds and takes one out, on one approval', async () => {
+      say(
+        block(
+          { tool: 'add_arxiv', args: { input: '2401.00002' } },
+          { tool: 'update_collection', args: { collection: collectionId, add: ['2401.00002'], remove: [other] } },
+        ),
+      );
+      const id = await open('swap the second paper for 2401.00002');
+      const [, change] = actionsOf(id);
+      expect(change).toMatchObject({ status: 'pending', summary: 'Change collection: Weekly', args: { collection: collectionId, add: ['2401.00002'], remove: [other] } });
+      expect(change.details?.map((d) => d.label)).toEqual(['Add', 'Take out']);
+      expect(change.details?.[0].value).toBe('Title of 2401.00002');
+      expect(vault.getCollection(collectionId).paperIds).toEqual([paperId, other]);
+
+      say('Done.');
+      await approveAll(id);
+      const added = vault.findArxiv('2401.00002')!.id;
+      expect(vault.getCollection(collectionId).paperIds).toEqual([paperId, added]);
+      expect(actionsOf(id)[1]).toMatchObject({ status: 'done', target: { ownerId: collectionId } });
+    });
+
+    it('renames it, and sends changes it cannot make back to the agent', async () => {
+      say(
+        block(
+          { tool: 'update_collection', args: { collection: paperId, title: 'X' } },
+          { tool: 'update_collection', args: { collection: collectionId, remove: [other] } },
+          { tool: 'update_collection', args: { collection: collectionId, add: [paperId] } },
+          { tool: 'update_collection', args: { collection: collectionId, add: ['2401.09999'] } },
+          { tool: 'update_collection', args: { collection: collectionId, add: [collectionId] } },
+          { tool: 'update_collection', args: { collection: collectionId, title: 'Renamed' } },
+        ),
+      );
+      const id = await open();
+      expect(actionsOf(id).map((a) => a.status)).toEqual(['failed', 'failed', 'failed', 'failed', 'failed', 'pending']);
+      expect(actionsOf(id)[1].result).toContain('would leave 1');
+      expect(actionsOf(id)[3].result).toContain('not in the library');
+
+      say('Renamed.');
+      await approveAll(id);
+      expect(vault.getCollection(collectionId)).toMatchObject({ title: 'Renamed', paperIds: [paperId, other] });
+    });
+
+    it('quotes nothing, and carries on once the collection is deleted', async () => {
+      say('Fine.');
+      const { sessionId } = assistant.create('hi', 'claude', '', '', { paperId: collectionId, selection: 'some text', page: 2 });
+      await idle(sessionId);
+      expect(assistant.get(sessionId).messages[0].selection).toBeUndefined();
+
+      vault.trashCollection(collectionId);
+      expect(assistant.get(sessionId).paperTitle).toBeUndefined();
+      say('It is gone.');
+      assistant.send(sessionId, 'still there?');
+      await idle(sessionId);
+      expect(requests[1].system).toContain('has since been deleted');
+      expect(lastMessage(sessionId)).toMatchObject({ content: 'It is gone.' });
+      expect(lastMessage(sessionId).sources).toBeUndefined();
+    });
+
+    it('refuses a collection that does not exist', () => {
+      expect(() => assistant.create('hi', 'claude', '', '', { paperId: 'collection--missing' })).toThrow();
       expect(assistant.list()).toEqual([]);
     });
   });

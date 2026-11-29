@@ -462,6 +462,8 @@ export interface AssistantMessage {
   page?: number;
   /** The repository and commit this reply could read, which its code citations point at. */
   repo?: RepoRef;
+  /** In a collection's chat, the papers this reply could read, in the order its [n:p.N] citations number them. */
+  sources?: string[];
   /** Files read for this reply, kept from reader chats made before they could act. */
   filesRead?: string[];
   /** Something the user should know about how this reply was made. */
@@ -474,9 +476,12 @@ export interface AssistantMessage {
 export interface AssistantSessionMeta {
   id: string;
   title: string;
-  /** Set for a chat opened beside a paper, which then sees that paper and its linked repository. */
+  /**
+   * Set for a chat opened beside a paper, which then sees that paper and its linked repository,
+   * or a collection's id, for a chat inside it that sees every paper in it, like a notebook.
+   */
   paperId?: string;
-  /** The paper's title, as it is now. Missing when the paper has gone. */
+  /** The title of that paper or collection, as it is now. Missing when it has gone. */
   paperTitle?: string;
   harness: AgentBackend;
   model: string;

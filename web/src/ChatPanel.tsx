@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { latestSuggestions, visibleRepoReply } from '../../src/shared/assistant';
 import { t } from '../../src/shared/i18n';
 import { blobUrl, isRepoPath, readRepoRef, repoLabel, shortSha } from '../../src/shared/repo';
-import type { AgentBackend, AgentStatus, AssistantMessage, AssistantSession, AssistantSessionMeta, Job, RepoState } from '../../src/shared/types';
+import { isCollectionId, type AgentBackend, type AgentStatus, type AssistantMessage, type AssistantSession, type AssistantSessionMeta, type Job, type RepoState } from '../../src/shared/types';
 import { Actions } from './Assistant';
 import { AttachButton, AttachmentStrip, MessageImages, useAttachments } from './Attachments';
 import { agentsStore, api, bumpLibrary, confirmAction, fail, formatDate, jobsStore, loadAgents, settingsStore, useFetch, useStore } from './lib';
@@ -13,17 +13,26 @@ import { RepoLink } from './RepoLink';
 import { MessageChips } from './ui';
 
 const starters = () => [t('一句话总结这篇论文'), t('核心贡献是什么？'), t('给这篇论文打上标签'), t('找几篇和这篇相近的论文')];
+const collectionStarters = () => [t('这几篇论文的共同点和分歧是什么？'), t('对比它们的方法和实验结果'), t('再找几篇相关论文加进这个合集'), t('为这个合集写一篇综述博客')];
 
-/** The assistant, sitting beside one paper: it sees the paper and can do everything the assistant page can. */
+/**
+ * The assistant, sitting beside one paper: it sees the paper and can do everything the assistant page can.
+ * Given a collection's id, it sits inside the collection instead, which it treats as a notebook of sources.
+ */
 export function ChatPanel({
   paperId,
-  ask,
+  ask = null,
   onCite,
+  sources,
 }: {
   paperId: string;
-  ask: (SelectionAsk & { nonce: number }) | null;
-  onCite(page: number): void;
+  ask?: (SelectionAsk & { nonce: number }) | null;
+  /** `source` is the paper a collection's citation points into. */
+  onCite(page: number, source?: string): void;
+  /** A collection's papers in order, which number the citations of a reply still being written. */
+  sources?: string[];
 }) {
+  const inCollection = isCollectionId(paperId);
   const { data: sessions } = useFetch<AssistantSessionMeta[]>(`/assistant/sessions?paper=${encodeURIComponent(paperId)}`);
   /** null is a new chat that doesn't exist until its first question. */
   const [sessionId, setSessionId] = useState<string | null>(null);
@@ -56,7 +65,7 @@ export function ChatPanel({
   const messages = current?.messages ?? [];
   // The stream holds action blocks, which aren't for showing.
   const streamed = running ? visibleRepoReply(running.text) : '';
-  const { data: repoState, setData: setRepoState } = useFetch<RepoState>(`/papers/${paperId}/repo`);
+  const { data: repoState, setData: setRepoState } = useFetch<RepoState>(inCollection ? null : `/papers/${paperId}/repo`);
   const repoInUse = repoState?.link?.enabled ? repoState.link : undefined;
   const waiting = messages.flatMap((m) => m.actions ?? []).filter((a) => a.status === 'pending').length;
   const actionCount = messages.flatMap((m) => m.actions ?? []).filter((a) => a.status !== 'running').length;
@@ -156,6 +165,14 @@ export function ChatPanel({
   };
 
   const title = sessions?.find((s) => s.id === sessionId)?.title ?? t('新会话');
+  /** In a collection, [2:p.5] points into its second paper, as numbered when the reply was written. */
+  const citeWith = (list?: string[]) =>
+    inCollection
+      ? (page: number, ref?: number) => {
+          const source = ref ? list?.[ref - 1] : undefined;
+          if (source) onCite(page, source);
+        }
+      : (page: number) => onCite(page);
 
   return (
     <div className="chat">
@@ -164,12 +181,14 @@ export function ChatPanel({
           <History size={15} />
         </button>
         <span className="chat-title" title={title}>{showHistory ? t('历史会话') : title}</span>
-        <RepoLink
-          paperId={paperId}
-          state={repoState}
-          busy={runningJobs.length > 0}
-          onLinkChange={(link) => setRepoState((s) => (s ? { ...s, link } : s))}
-        />
+        {!inCollection && (
+          <RepoLink
+            paperId={paperId}
+            state={repoState}
+            busy={runningJobs.length > 0}
+            onLinkChange={(link) => setRepoState((s) => (s ? { ...s, link } : s))}
+          />
+        )}
         {sessionId && !showHistory && harness && <span className="agent-pill mono" title={t('会话创建后不能更换 Harness')}>{harness}</span>}
         <button className="icon" title={t('新建会话')} onClick={startNew}><Plus size={15} /></button>
       </div>
@@ -201,14 +220,22 @@ export function ChatPanel({
         </div>
       ) : (
         <div className="chat-log" ref={logRef}>
-          {!sessionId && (
-            <div className="chat-empty">
-              <p className="serif">{t('读到哪里，问到哪里。')}</p>
-              <p className="muted">{t('回答基于全文并标注页码，点击页码可跳转。也可以在左侧选中一段文字直接提问。')}</p>
-              <p className="muted">{t('它和助手页一样能打理书架：打标签、修改论文信息、找相近的论文加入书架、生成内容。改动之前会先征得你的同意。')}</p>
-              <MessageChips items={repoInUse ? [...starters(), t('代码是怎么实现论文方法的？')] : starters()} disabled={!draftHarness} onPick={(s) => send(s, null, true)} />
-            </div>
-          )}
+          {!sessionId &&
+            (inCollection ? (
+              <div className="chat-empty">
+                <p className="serif">{t('合集就是一本笔记本。')}</p>
+                <p className="muted">{t('回答基于合集里每篇论文的全文，并标出出自哪一篇、哪一页，点击即可打开。')}</p>
+                <p className="muted">{t('它和助手页一样能打理书架：找相关论文加进合集、打标签、为整个合集生成播客或博客。改动之前会先征得你的同意。')}</p>
+                <MessageChips items={collectionStarters()} disabled={!draftHarness} onPick={(s) => send(s, null, true)} />
+              </div>
+            ) : (
+              <div className="chat-empty">
+                <p className="serif">{t('读到哪里，问到哪里。')}</p>
+                <p className="muted">{t('回答基于全文并标注页码，点击页码可跳转。也可以在左侧选中一段文字直接提问。')}</p>
+                <p className="muted">{t('它和助手页一样能打理书架：打标签、修改论文信息、找相近的论文加入书架、生成内容。改动之前会先征得你的同意。')}</p>
+                <MessageChips items={repoInUse ? [...starters(), t('代码是怎么实现论文方法的？')] : starters()} disabled={!draftHarness} onPick={(s) => send(s, null, true)} />
+              </div>
+            ))}
           {messages.map((m, i) =>
             m.role === 'user' ? (
               <div className="msg user" key={i}>
@@ -222,7 +249,7 @@ export function ChatPanel({
               </div>
             ) : (
               <div className={`msg ai ${m.error ? 'err' : ''}`} key={i}>
-                {m.error ? <p>{m.content}</p> : m.content && <Markdown source={m.content} onCite={onCite} repo={m.repo} />}
+                {m.error ? <p>{m.content}</p> : m.content && <Markdown source={m.content} onCite={citeWith(m.sources)} repo={m.repo} />}
                 {m.notice && <p className="msg-notice small">{m.notice}</p>}
                 <FilesRead message={m} />
                 {m.actions && sessionId && <Actions sessionId={sessionId} actions={m.actions} locked={Boolean(running)} onSession={setSession} />}
@@ -233,9 +260,14 @@ export function ChatPanel({
           {running && (
             <div className="msg ai">
               {streamed ? (
-                <Markdown source={streamed} onCite={onCite} repo={repoInUse} />
+                <Markdown source={streamed} onCite={citeWith(sources)} repo={repoInUse} />
               ) : (
-                <Thinking text={running.progress?.note ?? t('{agent} 正在阅读论文', { agent: harness ?? 'AI' })} />
+                <Thinking
+                  text={
+                    running.progress?.note ??
+                    (inCollection ? t('{agent} 正在阅读合集里的论文', { agent: harness ?? 'AI' }) : t('{agent} 正在阅读论文', { agent: harness ?? 'AI' }))
+                  }
+                />
               )}
             </div>
           )}
