@@ -1,8 +1,8 @@
-import { ArrowUp, Ban, BookOpen, Check, ChevronRight, CircleAlert, Loader2, MessageSquare, Plus, RotateCcw, ShieldQuestion, Square, Trash2 } from 'lucide-react';
+import { ArrowUp, Ban, BookOpen, Check, ChevronRight, CircleAlert, Layers, Loader2, MessageSquare, Plus, RotateCcw, ShieldQuestion, Square, Trash2 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { latestSuggestions, visibleRepoReply } from '../../src/shared/assistant';
 import { t } from '../../src/shared/i18n';
-import type { AgentBackend, ArxivHit, AssistantAction, AssistantMessage, AssistantSession, AssistantSessionMeta, Job, PaperSummary } from '../../src/shared/types';
+import { isCollectionId, type AgentBackend, type ArxivHit, type AssistantAction, type AssistantMessage, type AssistantSession, type AssistantSessionMeta, type Job, type PaperSummary } from '../../src/shared/types';
 import { AttachButton, AttachmentStrip, MessageImages, useAttachments } from './Attachments';
 import { EffortSelect, HarnessPicker, ModelSelect, Thinking, effortsOf } from './ChatPanel';
 import { agentsStore, api, bumpLibrary, confirmAction, fail, formatDate, goTo, jobsStore, loadAgents, ownerHref, paperHref, settingsStore, toast, useFetch, useStore } from './lib';
@@ -47,8 +47,8 @@ export function Assistant({ sessionId }: { sessionId?: string }) {
                 <span className="history-title">{s.title}</span>
                 {s.paperId && (
                   <span className="history-meta history-paper">
-                    <BookOpen size={11} />
-                    <span className="ellipsis">{s.paperTitle ?? t('论文已不在书架中')}</span>
+                    {isCollectionId(s.paperId) ? <Layers size={11} /> : <BookOpen size={11} />}
+                    <span className="ellipsis">{s.paperTitle ?? (isCollectionId(s.paperId) ? t('合集已被删除') : t('论文已不在书架中'))}</span>
                   </span>
                 )}
                 <span className="history-meta">
@@ -92,8 +92,14 @@ function Conversation({ sessionId }: { sessionId?: string }) {
   const messages = session?.messages ?? [];
   const streamed = running ? visibleRepoReply(running.text) : '';
   const paperId = session?.paperId;
-  /** A chat that began beside a paper cites that paper's pages, which open it in the reader. */
-  const onCite = paperId ? (page: number) => goTo(paperHref(paperId, undefined, undefined, page)) : undefined;
+  const inCollection = Boolean(paperId && isCollectionId(paperId));
+  /** A chat that began beside a paper cites its pages, and one in a collection cites its papers' pages, which open in the reader. */
+  const onCite = paperId
+    ? (page: number, source?: string) => {
+        const target = inCollection ? source : paperId;
+        if (target) goTo(paperHref(target, undefined, undefined, page));
+      }
+    : undefined;
   const waiting = messages.flatMap((m) => m.actions ?? []).filter((a) => a.status === 'pending').length;
   const actionCount = messages.flatMap((m) => m.actions ?? []).filter((a) => a.status !== 'running').length;
   /** The reply already answered, until the session catches up with the new message. */
@@ -164,9 +170,13 @@ function Conversation({ sessionId }: { sessionId?: string }) {
             </div>
           )}
           {paperId && (
-            <a className="assistant-paper" href={paperHref(paperId)}>
-              <BookOpen size={13} />
-              <span className="ellipsis">{t('这个会话在论文旁边开始：{title}', { title: session?.paperTitle ?? paperId })}</span>
+            <a className="assistant-paper" href={ownerHref(paperId)}>
+              {inCollection ? <Layers size={13} /> : <BookOpen size={13} />}
+              <span className="ellipsis">
+                {inCollection
+                  ? t('这个会话在合集里开始：{title}', { title: session?.paperTitle ?? t('合集已被删除') })
+                  : t('这个会话在论文旁边开始：{title}', { title: session?.paperTitle ?? paperId })}
+              </span>
             </a>
           )}
           {sessionId && <MessageList sessionId={sessionId} messages={messages} running={running} harness={harness} onCite={onCite} onSession={setSession} />}
@@ -254,10 +264,14 @@ function MessageList({
   messages: AssistantMessage[];
   running?: Job;
   harness?: string;
-  onCite?(page: number): void;
+  /** `source` is the paper a collection's citation points into, by the numbering of the reply it is in. */
+  onCite?(page: number, source?: string): void;
   onSession(session: AssistantSession): void;
 }) {
   const streamed = running ? visibleRepoReply(running.text) : '';
+  const citeWith = (sources?: string[]) => (page: number, ref?: number) => onCite?.(page, ref ? sources?.[ref - 1] : undefined);
+  /** A reply still coming in is numbered like the last one, unless the collection changes in between. */
+  const latestSources = messages.filter((m) => m.sources).at(-1)?.sources;
   return (
     <>
       {messages.map((m, i) =>
@@ -273,7 +287,7 @@ function MessageList({
           </div>
         ) : (
           <div className={`msg ai ${m.error ? 'err' : ''}`} key={i}>
-            {m.error ? <p>{m.content}</p> : m.content && <Markdown source={m.content} onCite={onCite} repo={m.repo} />}
+            {m.error ? <p>{m.content}</p> : m.content && <Markdown source={m.content} onCite={citeWith(m.sources)} repo={m.repo} />}
             {m.actions && <Actions sessionId={sessionId} actions={m.actions} locked={Boolean(running)} onSession={onSession} />}
             {m.agent && <div className="msg-agent mono">{m.agent}</div>}
           </div>
@@ -281,7 +295,7 @@ function MessageList({
       )}
       {running && (
         <div className="msg ai">
-          {streamed ? <Markdown source={streamed} onCite={onCite} /> : <Thinking text={running.progress?.note ?? t('{agent} 正在思考', { agent: harness ?? 'AI' })} />}
+          {streamed ? <Markdown source={streamed} onCite={citeWith(latestSources)} /> : <Thinking text={running.progress?.note ?? t('{agent} 正在思考', { agent: harness ?? 'AI' })} />}
         </div>
       )}
     </>

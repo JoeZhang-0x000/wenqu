@@ -3,6 +3,8 @@ import { t } from '../../src/shared/i18n';
 import { useEffect, useState } from 'react';
 import type { CollectionSummary, PaperSummary } from '../../src/shared/types';
 import { BlogPanel } from './BlogPanel';
+import { ChatDock } from './ChatDock';
+import { ChatPanel } from './ChatPanel';
 import { api, bumpLibrary, confirmAction, fail, jobsStore, paperHref, player, playerStore, settingsStore, useFetch, useStore } from './lib';
 import { PaperCover } from './Library';
 import { PodcastPanel } from './PodcastPanel';
@@ -83,6 +85,10 @@ export function CollectionView({
   const agentName = settings.agent.models[backend] ? `${backend} · ${settings.agent.models[backend]}` : backend;
   const busy = (kinds: string[]) => Object.values(jobs).some((j) => j.paperId === id && j.status === 'running' && kinds.includes(j.kind));
   const candidates = (allPapers ?? []).filter((p) => !collection.paperIds.includes(p.id));
+  /** A citation in the chat opens the paper it points into, at that page. */
+  const openSource = (page: number, source?: string) => {
+    if (source) location.hash = paperHref(source, undefined, undefined, page);
+  };
 
   const setView = (next: View) => {
     setViewState(next);
@@ -201,12 +207,16 @@ export function CollectionView({
               paperId={id}
               initialItem={routeTab === 'blog' ? item : undefined}
               agentName={agentName}
-              onCite={(page, sourcePaper) => {
-                if (sourcePaper) location.hash = paperHref(sourcePaper, undefined, undefined, page);
-              }}
+              onCite={openSource}
             />
           </div>
         )}
+        <ChatDock
+          busy={busy(['assistant'])}
+          notice={!collection.papers.some((p) => p.textChars >= 50) && <div className="notice err tight">{t('合集里没有可提取文字的论文')}</div>}
+        >
+          <ChatPanel key={id} paperId={id} sources={collection.papers.map((p) => p.id)} onCite={openSource} />
+        </ChatDock>
       </div>
     </div>
   );
