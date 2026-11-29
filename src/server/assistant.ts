@@ -31,7 +31,7 @@ import {
 import { parseArxivInput } from './arxiv.js';
 import type { AgentRequest } from './agents.js';
 import type { JobContext, Jobs } from './jobs.js';
-import { assistantPrompt, type AssistantPaper } from './prompts.js';
+import { assistantPrompt, type AssistantCollection, type AssistantPaper } from './prompts.js';
 import { RepoToolError, type RepoReader } from './repo.js';
 import { lineArg, runRepoTool } from './repo-chat.js';
 import { BadRequest, NotFound, newOutputId, withoutArxivVersion, type Vault } from './vault.js';
@@ -68,6 +68,8 @@ export interface AssistantDeps {
   synthesize(ownerId: string, podcastId: string): Job;
   /** What a chat beside a paper sees of it, including its repository when that is switched on. */
   paperFor(paperId: string): AssistantPaper;
+  /** What a chat inside a collection sees of it: every paper in it, as sources. */
+  collectionFor(collectionId: string): AssistantCollection;
   /** The paper's linked repository at its pinned commit, fetched again if the clone has gone. Throws if it can't be read. */
   repoReader(paperId: string, signal: AbortSignal): Promise<RepoReader>;
 }
@@ -84,6 +86,8 @@ interface Prepared {
   args: Args;
   /** Waits for the user whatever the tool's access, for a request that is riskier than the tool usually is. */
   ask?: boolean;
+  /** Needs no approval whatever the tool's access, for reading the papers the chat is about, which it already sees. */
+  free?: boolean;
   summary: string;
   details?: AssistantAction['details'];
   options?: AssistantAction['options'];
@@ -204,9 +208,9 @@ export class Assistant {
 
   // Sessions ----------------------------------------------------------------
 
-  /** Every chat, or only those beside one paper. */
+  /** Every chat, or only those beside one paper or inside one collection. */
   list(filter: { paperId?: string } = {}): AssistantSessionMeta[] {
-    const titles = new Map(this.vault.listPapers().map((p) => [p.id, p.title]));
+    const titles = new Map([...this.vault.listPapers(), ...this.vault.listCollections()].map((owner) => [owner.id, owner.title]));
     return this.vault
       .listAssistantSessions()
       .filter((s) => !filter.paperId || s.paperId === filter.paperId)
@@ -221,8 +225,19 @@ export class Assistant {
     const session = this.withCurrentHits(this.settleInterrupted(this.vault.getAssistantSession(id)));
     if (!session.paperId) return session;
     // Shown, never stored, because the title can change.
-    const paperTitle = this.vault.listPapers().find((p) => p.id === session.paperId)?.title;
+    const paperTitle = this.ownerTitle(session.paperId);
     return paperTitle ? { ...session, paperTitle } : session;
+  }
+
+  /** The title of the paper or collection a chat belongs to, unless it has gone. */
+  private ownerTitle(id: string): string | undefined {
+    if (!isCollectionId(id)) return this.vault.listPapers().find((p) => p.id === id)?.title;
+    try {
+      return this.vault.getCollection(id).title;
+    } catch (err) {
+      if (err instanceof NotFound) return undefined;
+      throw err;
+    }
   }
 
   /** Search results are kept as they were found, but whether each is in the library can change. */
@@ -264,11 +279,17 @@ export class Assistant {
     return next;
   }
 
-  /** A chat given a paper sits beside it: it sees that paper, and messages can quote it. */
+  /**
+   * A chat given a paper sits beside it: it sees that paper, and messages can quote it.
+   * Given a collection's id instead, it sits inside that collection and sees every paper in it.
+   */
   create(message: string, harness: AgentBackend, model: string, thinking: string, scope: { paperId?: string } & Quote = {}, images?: unknown) {
     const attached = readImages(images, harness);
     const text = requireMessage(message, attached.length > 0);
-    if (scope.paperId) this.vault.getPaper(scope.paperId);
+    if (scope.paperId) {
+      if (isCollectionId(scope.paperId)) this.vault.getCollection(scope.paperId);
+      else this.vault.getPaper(scope.paperId);
+    }
     const now = new Date().toISOString();
     const session: AssistantSession = {
       id: newOutputId(),
@@ -445,9 +466,12 @@ export class Assistant {
   private async converse(id: string, ctx: JobContext): Promise<void> {
     for (let step = 0; step < MAX_STEPS; step++) {
       const session = this.vault.getAssistantSession(id);
-      // Read again each step, since the paper or its repository can change while the agent works.
-      const paper = session.paperId ? this.deps.paperFor(session.paperId) : undefined;
+      // Read again each step, since the paper, its repository or the collection can change while the agent works.
+      const owner = session.paperId;
+      const collection = owner && isCollectionId(owner) ? this.deps.collectionFor(owner) : undefined;
+      const paper = owner && !collection ? this.deps.paperFor(owner) : undefined;
       const repo = paper && !('missing' in paper) ? paper.repo : undefined;
+      const sources = collection && !('missing' in collection) ? collection.papers.map((p) => p.meta.id) : undefined;
       const images = this.contextImages(session);
       const raw = await this.deps.runAgent({
         backend: session.harness,
@@ -458,6 +482,7 @@ export class Assistant {
           messages: session.messages,
           today: new Date().toISOString().slice(0, 10),
           paper,
+          collection,
           imageNumbers: new Map(images.map((image, i) => [image.name, i + 1])),
         }),
         images: images.map(({ path, mediaType }) => ({ path, mediaType })),
@@ -480,6 +505,7 @@ export class Assistant {
         // A card still waiting means the turn isn't over, whatever this reply says.
         suggestions: suggestions.length && !imagined && !pendingActions(session).length ? suggestions : undefined,
         ...(repo ? { repo: { owner: repo.owner, name: repo.name, sha: repo.sha } } : {}),
+        ...(sources ? { sources } : {}),
         agent: [session.harness, session.model, session.thinking].filter(Boolean).join(' · '),
         at: new Date().toISOString(),
       });
@@ -561,7 +587,7 @@ export class Assistant {
         continue;
       }
       try {
-        const { ask, ...prepared } = await tool.prepare(call.args, ctx);
+        const { ask, free, ...prepared } = await tool.prepare(call.args, ctx);
         // Cards stay open across messages, so an agent may ask again for what's already waiting.
         if (pending.some((a) => a.tool === call.tool && JSON.stringify(a.args) === JSON.stringify(prepared.args))) continue;
         actions.push({
@@ -569,7 +595,7 @@ export class Assistant {
           tool: call.tool,
           access: tool.access,
           ...prepared,
-          status: ask || this.needsApproval(tool.access, session) ? 'pending' : 'approved',
+          status: ask || (!free && this.needsApproval(tool.access, session)) ? 'pending' : 'approved',
         });
       } catch (err) {
         if (!(err instanceof ToolError || err instanceof WebError || err instanceof NotFound || err instanceof BadRequest)) throw err;
@@ -775,13 +801,17 @@ export class Assistant {
       read_paper: {
         access: 'read',
         doc: `Reads a paper's extracted text, with page markers, up to ${MAX_READ_CHARS} characters per call. args: paper, from_page?, to_page?.`,
-        prepare: (args) => {
+        prepare: (args, ctx) => {
           const { id, title } = this.resolveOwnerPaper(requireString(args, 'paper'));
           const from = intArg(args, 'from_page', 1, 100_000) ?? 1;
           const pages = this.vault.getPaper(id).pages;
           const to = Math.min(intArg(args, 'to_page', 1, 100_000) ?? pages, pages);
           if (from > to) throw new ToolError(`This paper has ${pages} pages, so that range is empty.`);
-          return { args: { paper: id, from_page: from, to_page: to }, summary: t('读取论文：{title}（第 {from}–{to} 页）', { title, from, to }) };
+          return {
+            args: { paper: id, from_page: from, to_page: to },
+            free: this.ownPapers(ctx.session).includes(id),
+            summary: t('读取论文：{title}（第 {from}–{to} 页）', { title, from, to }),
+          };
         },
         run: (args) => {
           const id = args.paper as string;
@@ -1021,6 +1051,71 @@ export class Assistant {
         },
       },
 
+      update_collection: {
+        access: 'write',
+        doc: `Adds papers to a collection, takes them out, or renames it. What was already generated for it stays as it was. args: collection (id), add? (array of paper ids, or arXiv ids of papers added earlier in this block), remove? (array of paper ids), title?. A collection holds 2-${MAX_COLLECTION_PAPERS} papers.`,
+        prepare: (args, ctx) => {
+          const ref = requireString(args, 'collection', 300);
+          if (!isCollectionId(ref)) throw new ToolError(`"${ref}" is not a collection id. Collection ids come from list_collections.`);
+          const collection = this.vault.getCollection(ref);
+          const listArg = (key: string): string[] => {
+            const value = args[key];
+            if (value === undefined || value === null) return [];
+            if (!Array.isArray(value) || value.some((item) => typeof item !== 'string')) throw new ToolError(`"${key}" must be an array of paper ids.`);
+            return value as string[];
+          };
+          const current = collection.papers.map((p) => p.id);
+          const titles = new Map(collection.papers.map((p) => [p.id, p.title]));
+          // A paper this block adds is named by its arXiv id until it arrives, and that is what runs.
+          const add: { ref: string; title: string }[] = [];
+          for (const item of listArg('add')) {
+            const found = this.resolveOwnerInBatch(item.trim(), ctx);
+            if (isCollectionId(found.ref)) throw new ToolError(`"${item}" is a collection, and a collection holds papers.`);
+            if (!current.includes(found.ref) && !add.some((a) => a.ref === found.ref)) add.push(found);
+          }
+          const remove = [...new Set(listArg('remove').map((item) => this.resolveOwnerPaper(item.trim()).id))].filter((id) => current.includes(id));
+          const title = stringArg(args, 'title', 200);
+          const renamed = title !== undefined && title !== collection.title;
+          if (!add.length && !remove.length && !renamed) throw new ToolError('Nothing would change: those papers are already in it, or not in it.');
+          const count = current.length - remove.length + add.length;
+          if (count < 2 || count > MAX_COLLECTION_PAPERS) {
+            throw new ToolError(`A collection holds 2 to ${MAX_COLLECTION_PAPERS} papers, and this would leave ${count}.`);
+          }
+          return {
+            args: defined({
+              collection: collection.id,
+              add: add.length ? add.map((a) => a.ref) : undefined,
+              remove: remove.length ? remove : undefined,
+              title: renamed ? title : undefined,
+            }),
+            summary: t('修改合集：{title}', { title: collection.title }),
+            details: [
+              ...(renamed ? [{ label: t('合集名称'), before: collection.title, value: title as string }] : []),
+              ...(add.length ? [{ label: t('加入'), value: add.map((a) => clip(a.title, 80)).join(' · ') }] : []),
+              ...(remove.length ? [{ label: t('移出'), value: remove.map((id) => clip(titles.get(id) ?? id, 80)).join(' · ') }] : []),
+            ],
+          };
+        },
+        run: (args) => {
+          const collection = this.vault.getCollection(args.collection as string);
+          // Papers taken out of the library since are dropped, rather than kept as ids that can't be read.
+          const remove = new Set((args.remove as string[] | undefined) ?? []);
+          const kept = collection.papers.map((p) => p.id).filter((id) => !remove.has(id));
+          const added = ((args.add as string[] | undefined) ?? []).map((ref) => this.resolveOwnerPaper(ref).id);
+          const paperIds = [...new Set([...kept, ...added])];
+          if (paperIds.length < 2 || paperIds.length > MAX_COLLECTION_PAPERS) {
+            throw new ToolError(`A collection holds 2 to ${MAX_COLLECTION_PAPERS} papers, and this would now leave ${paperIds.length}.`);
+          }
+          const updated = this.vault.updateCollection(collection.id, { paperIds, ...(args.title ? { title: args.title as string } : {}) });
+          this.deps.jobs.send({ type: 'library' });
+          return {
+            result: JSON.stringify({ id: updated.id, title: updated.title, papers: updated.papers.map((p) => ({ id: p.id, title: p.title })) }),
+            note: t('{count} 篇论文', { count: updated.papers.length }),
+            target: { ownerId: updated.id },
+          };
+        },
+      },
+
       generate_podcast: {
         access: 'write',
         long: true,
@@ -1212,9 +1307,22 @@ export class Assistant {
     };
   }
 
+  /** The papers a chat is about: the one it sits beside, or those in its collection. */
+  private ownPapers(session: AssistantSession): string[] {
+    const owner = session.paperId;
+    if (!owner) return [];
+    if (!isCollectionId(owner)) return [owner];
+    try {
+      return this.vault.getCollection(owner).papers.map((p) => p.id);
+    } catch (err) {
+      if (err instanceof NotFound) return [];
+      throw err;
+    }
+  }
+
   /** Reads the repository linked to the chat's paper, as it is when the action runs. */
   private async readRepo(session: AssistantSession, tool: string, args: Args, ctx: JobContext): Promise<Outcome> {
-    if (!session.paperId) throw new ToolError('This chat is not beside a paper, so there is no repository to read.');
+    if (!session.paperId || isCollectionId(session.paperId)) throw new ToolError('This chat is not beside a paper, so there is no repository to read.');
     const reader = await this.deps.repoReader(session.paperId, ctx.signal);
     try {
       return { result: await runRepoTool(reader, tool, args, ctx.signal) };
@@ -1259,7 +1367,7 @@ export class Assistant {
 
 /** Only a chat beside a paper can quote it. Whatever arrives, this is a bounded passage and a page number. */
 function quoteOf(session: AssistantSession, { selection, page }: Quote): Pick<AssistantMessage, 'selection' | 'page'> {
-  if (!session.paperId || typeof selection !== 'string' || !selection.trim()) return {};
+  if (!session.paperId || isCollectionId(session.paperId) || typeof selection !== 'string' || !selection.trim()) return {};
   const ok = typeof page === 'number' && Number.isInteger(page) && page > 0;
   return { selection: clip(selection.trim(), MAX_SELECTION_CHARS), ...(ok ? { page } : {}) };
 }

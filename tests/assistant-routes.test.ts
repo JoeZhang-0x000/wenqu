@@ -21,6 +21,7 @@ describe('assistant routes', () => {
   let base: string;
   let settled: (id: string) => Promise<unknown>;
   let paperId: string;
+  let importFixture: (name: string) => Promise<string>;
 
   const call = async (path: string, body?: unknown, headers: Record<string, string> = {}) => {
     const res = await fetch(`${base}/api${path}`, {
@@ -39,7 +40,8 @@ describe('assistant routes', () => {
     const address = server.address() as { port: number };
     base = `http://127.0.0.1:${address.port}`;
     settled = (id) => jobs.settled(id);
-    paperId = (await getVault().importPdf(readFileSync(join(__dirname, 'fixtures', 'cpn.pdf')), 'cpn.pdf')).meta.id;
+    importFixture = async (name) => (await getVault().importPdf(readFileSync(join(__dirname, 'fixtures', name)), name)).meta.id;
+    paperId = await importFixture('cpn.pdf');
   });
 
   afterAll(() => {
@@ -245,6 +247,23 @@ describe('assistant routes', () => {
     await settled(created.sessionId);
     const { status } = await call(`/assistant/sessions/${created.sessionId}/decide`, { approve: [] }, { Origin: 'https://evil.example' });
     expect(status).toBe(403);
+  });
+
+  it('opens a chat inside a collection that sees every paper in it', async () => {
+    const other = await importFixture('figures.pdf');
+    const { data: collection } = await call('/collections', { title: 'Notebook', paperIds: [paperId, other] });
+    agent.replies = ['Both [1:p.1] and [2:p.1].'];
+    const { data } = await call('/assistant/sessions', { message: 'Compare them', harness: 'claude', paper: collection.id });
+    await settled(data.sessionId);
+    expect(agent.prompts[0]).toContain('<paper n="1"');
+    expect(agent.prompts[0]).toContain('<paper n="2"');
+    expect(agent.prompts[0]).toContain('[p.1]');
+
+    const { data: listed } = await call(`/assistant/sessions?paper=${collection.id}`);
+    expect(listed).toMatchObject([{ id: data.sessionId, paperId: collection.id, paperTitle: 'Notebook' }]);
+    const { data: session } = await call(`/assistant/sessions/${data.sessionId}`);
+    expect(session.messages[1]).toMatchObject({ content: 'Both [1:p.1] and [2:p.1].', sources: [paperId, other] });
+    expect((await call('/assistant/sessions', { message: 'hi', harness: 'claude', paper: 'collection--gone' })).status).toBe(404);
   });
 
   it('validates what it is sent', async () => {

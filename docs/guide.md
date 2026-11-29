@@ -64,6 +64,8 @@ In the library, click **Make collection**, select 2 to 12 papers, then choose a 
 
 Citations show which paper and page each claim came from.
 
+A collection also works like a notebook. The chat beside its paper list is the assistant again, this time with every paper in the collection open in front of it. It answers across all of them, compares them, and cites each claim as paper and page, such as **2·p.5**, which opens that paper at that page. Ask it to find related work and add it to the collection, take a paper out, or write a post or episode about the whole collection. Changes still wait for your approval. Its chats appear on the **Assistant** page too, marked with their collection.
+
 ### Tags
 
 Tags group papers by whatever you care about, and the row above the shelf filters by them. Choosing several narrows the list to papers that have them all, **No tags** shows what you haven't got to, and clicking a tag on a card works too.
@@ -87,9 +89,9 @@ Nothing happens to your library without you. Each request shows up as a card wri
 
 | Action | Approval |
 |---|---|
-| Add, edit, tag or delete a paper; create a collection | Always |
+| Add, edit, tag or delete a paper; create a collection, or add papers to one or take them out | Always |
 | Generate a podcast or blog post; synthesize audio | Always |
-| Read or search a paper's full text | By default. You can allow it for one chat or always, and change that under **Settings → Assistant** |
+| Read or search a paper's full text | By default, except the paper a chat sits beside or the papers in its collection. You can allow it for one chat or always, and change that under **Settings → Assistant** |
 | See titles, authors, abstracts, tags, collections and what's been generated | Not needed |
 | Search arXiv or the web | Not needed, because it changes nothing |
 | Open a web page or PDF | Not needed for a page on a site you wrote in the chat, or for an address from a search result or a page it opened. Any other address it asks for first |
@@ -199,7 +201,7 @@ If you find a security issue, please contact the maintainers privately instead o
   - Only captions in the style of `Figure N:` are detected, and tables aren't extracted. You can remove a bad crop in the blog form.
   - Agents can't see the images, so they choose and describe figures from their captions alone.
   - Extraction relies on the optional `@napi-rs/canvas` package. Where it isn't supported, blog posts have no figures, and a paper's cover is the whole page holding its first figure rather than a crop.
-- **Collections:** agent scripts only, with no chat.
+- **Collections:** agent scripts only. In a collection's chat, the papers share the room one paper would have, so with many papers each is cut shorter, and the agent reads on where it needs to.
 - **Notifications:** they come from the open page, so the tab has to stay open: a closed tab gets none, and neither does a tab the browser has unloaded to save memory. Tasks keep running either way, and the result is there when you come back. They also need a secure address such as `127.0.0.1`, and Android browsers don't show them.
 - **Reading code:**
   - Only in the chat beside a paper, GitHub only, and only the default branch's latest commit, so the code may be newer than the paper. Tags, other branches, submodules and Git LFS files aren't available.
