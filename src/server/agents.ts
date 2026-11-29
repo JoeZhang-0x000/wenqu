@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, extname, join } from 'node:path';
 import { t } from '../shared/i18n.js';
@@ -35,6 +35,12 @@ function claudeMessage(req: AgentRequest): string {
   return `${JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: req.prompt }, ...images] } })}\n`;
 }
 
+interface AdapterState {
+  final?: string;
+  /** The id a CLI gave this run, for a CLI that saves every run where the user's own history is. */
+  conversation?: string;
+}
+
 interface Adapter {
   /** Command-line arguments. The prompt always goes through stdin. */
   args(req: AgentRequest): string[];
@@ -42,7 +48,9 @@ interface Adapter {
   setup?(req: AgentRequest, cwd: string): void;
   stdin(req: AgentRequest): string;
   /** Handles one JSON line and returns visible text, or throws on a fatal agent error. */
-  parse(event: any, state: { final?: string }): string | undefined;
+  parse(event: any, state: AdapterState): string | undefined;
+  /** Runs once the CLI has exited, however it ended. */
+  finish?(state: AdapterState): void;
 }
 
 const DSH_APP_CLI = '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh';
@@ -77,6 +85,25 @@ export function dshPatch(req: Pick<AgentRequest, 'model' | 'thinking'>, cwd: str
     rows.push({ id: 'agent-default-model', config: selection });
   }
   return rows.map((row) => `- ${JSON.stringify(row)}`).join('\n') + '\n';
+}
+
+const AGY_AGENT = 'wenqu';
+
+/**
+ * agy has no flags for a system prompt or for tools, but an agent defined in the working directory
+ * sets both: the body is its system prompt, passed on as written, and `tools: []` leaves only agy's
+ * `manage_task`, which can do nothing here since the run has no background tasks to manage.
+ */
+export function agyAgent(system: string): string {
+  const head = [`name: ${AGY_AGENT}`, 'description: Answers from the prompt alone.', 'tools: []', 'subagent: false', 'commandExecutionPolicy: "off"'];
+  return `---\n${head.join('\n')}\n---\n${system}\n`;
+}
+
+/** agy keeps every run in the user's own conversation list, so each one is deleted once it ends. */
+function forgetAgyConversation(id: string | undefined): void {
+  if (!id || !/^[0-9a-f-]{36}$/i.test(id)) return;
+  const child = spawn(agentCommand('agy'), ['conversations', 'clean', '--yes', id], { stdio: 'ignore' });
+  child.on('error', () => {});
 }
 
 /**
@@ -171,6 +198,36 @@ const ADAPTERS: Record<AgentBackend, Adapter> = {
       return undefined;
     },
   },
+  agy: {
+    args: (r) => [
+      // `-p` would take the prompt from the command line, so it comes in as one stream-json message.
+      '--input-format', 'stream-json',
+      '--output-format', 'stream-json',
+      '--agent', AGY_AGENT,
+      // Anything still mounted has to ask first, and print mode turns down whatever asks.
+      '--settings', JSON.stringify({ toolPermission: 'strict' }),
+      '--disable-slash-commands',
+      // A model named with its level, such as `gemini-3.8-flash-high`, can't also take `--effort`.
+      ...(r.model ? ['--model', r.model] : []),
+      ...(r.thinking ? ['--effort', r.thinking] : []),
+    ],
+    setup(r, cwd) {
+      const dir = join(cwd, '.agents', 'agents');
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, `${AGY_AGENT}.md`), agyAgent(r.system));
+    },
+    stdin: (r) => `${JSON.stringify({ event: 'user', message: { content: r.prompt } })}\n`,
+    parse(e, state) {
+      if (e.event === 'init') state.conversation = e.conversation_id;
+      if (e.event === 'step_update' && e.step_update?.step_type === 'agent_response') return e.step_update.text_delta;
+      if (e.event === 'result') {
+        if (e.result?.status !== 'SUCCESS') throw new Error(e.result?.error || t('{agent} 返回错误', { agent: 'Antigravity' }));
+        state.final = e.result.response;
+      }
+      return undefined;
+    },
+    finish: (state) => forgetAgyConversation(state.conversation),
+  },
 };
 
 const SAFE_MODEL = /^[\w.:@/][\w.:@/-]*$/;
@@ -193,7 +250,7 @@ export function runAgent(req: AgentRequest): Promise<string> {
     let stderr = '';
     let buffer = '';
     let fatal: Error | undefined;
-    const state: { final?: string } = {};
+    const state: AdapterState = {};
 
     const onAbort = () => child.kill('SIGTERM');
     req.signal?.addEventListener('abort', onAbort, { once: true });
@@ -238,6 +295,7 @@ export function runAgent(req: AgentRequest): Promise<string> {
     const cleanup = () => {
       req.signal?.removeEventListener('abort', onAbort);
       rmSync(cwd, { recursive: true, force: true });
+      adapter.finish?.(state);
     };
     child.on('error', (err: NodeJS.ErrnoException) => {
       cleanup();

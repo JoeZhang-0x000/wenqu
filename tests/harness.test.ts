@@ -1,6 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { parseClaudeEfforts, parseClaudeModels, parseCodexModels, parseDshDefaultModel, parsePiEfforts, parsePiModels, readTomlString } from '../src/server/harness';
-import { dshPatch } from '../src/server/agents';
+import {
+  agyDefaultModel,
+  parseAgyModels,
+  parseClaudeEfforts,
+  parseClaudeModels,
+  parseCodexModels,
+  parseDshDefaultModel,
+  parsePiEfforts,
+  parsePiModels,
+  readTomlString,
+} from '../src/server/harness';
+import { agyAgent, dshPatch } from '../src/server/agents';
 
 describe('reading model lists', () => {
   it('finds the aliases in the wrapped Claude Code help text', () => {
@@ -65,6 +75,33 @@ kimi       k3             1.0M     131.1K   no        yes
     expect(parseDshDefaultModel('')).toBeUndefined();
   });
 
+  const agyList = `Fetching available models...
+gemini-4-neon-high\tGemini 4 Neon (High)
+gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)
+gemini-4-neon-low\tGemini 4 Neon (Low)
+gemini-pro-orchestrator-neon\tOrchestrator (Neon)
+gemini-3.8-flash-medium\tGemini 3.8 Flash (Medium)
+gpt-oss-120b-medium\tGPT-OSS 120B (Medium)
+`;
+
+  it('gathers the thinking levels agy lists as separate models', () => {
+    expect(parseAgyModels(agyList)).toEqual([
+      { id: 'gemini-4-neon', label: 'Gemini 4 Neon', efforts: ['low', 'high', 'xhigh'] },
+      { id: 'gemini-pro-orchestrator-neon', label: 'Orchestrator (Neon)', efforts: [] },
+      { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash', efforts: ['medium'] },
+      { id: 'gpt-oss-120b', label: 'GPT-OSS 120B', efforts: ['medium'] },
+    ]);
+    expect(parseAgyModels('')).toEqual([]);
+  });
+
+  it('finds the model agy saved by its label', () => {
+    expect(agyDefaultModel(agyList, 'Gemini 4 Neon (XHigh)')).toBe('gemini-4-neon');
+    expect(agyDefaultModel(agyList, 'gemini-3.8-flash-medium')).toBe('gemini-3.8-flash');
+    expect(agyDefaultModel(agyList, 'Something New')).toBe('Something New');
+    expect(agyDefaultModel(agyList, undefined)).toBeUndefined();
+    expect(agyDefaultModel(agyList, 42)).toBeUndefined();
+  });
+
   it('reads top-level TOML values, not ones under a section', () => {
     const toml = 'approval = "x"\nmodel = "gpt-a"\n\n[profiles.fast]\nmodel = "gpt-b"\n';
     expect(readTomlString(toml, 'model')).toBe('gpt-a');
@@ -88,5 +125,16 @@ describe('the dsh patch', () => {
   it('sets the model and thinking level together', () => {
     const row = rows(dshPatch({ thinking: 'max' }, '/tmp/x')).find((r) => r.id === 'agent-default-model');
     expect(row.config).toEqual({ provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'max' });
+  });
+});
+
+describe('the agy agent', () => {
+  it('has no tools and takes the system prompt as written', () => {
+    const file = agyAgent('Use {{ title }} as is.\n---\nname: other\n---');
+    const [, head, ...body] = file.split('---\n');
+    expect(head).toContain('tools: []\n');
+    expect(head).toContain('name: wenqu\n');
+    expect(head).toContain('subagent: false\n');
+    expect(body.join('---\n')).toBe('Use {{ title }} as is.\n---\nname: other\n---\n');
   });
 });
