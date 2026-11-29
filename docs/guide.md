@@ -91,9 +91,10 @@ Nothing happens to your library without you. Each request shows up as a card wri
 | Generate a podcast or blog post; synthesize audio | Always |
 | Read or search a paper's full text | By default. You can allow it for one chat or always, and change that under **Settings → Assistant** |
 | See titles, authors, abstracts, tags, collections and what's been generated | Not needed |
-| Search arXiv | Not needed, because it changes nothing |
+| Search arXiv or the web | Not needed, because it changes nothing |
+| Open a web page or PDF | Not needed for a page on a site you wrote in the chat, or for an address from a search result or a page it opened. Any other address it asks for first |
 
-Results from an arXiv search can also be added with their own **Add** button. The assistant can add papers from arXiv only, so use **Add paper** for local PDFs. To stop a batch, press stop in the chat, which also stops any generation it started.
+Results from an arXiv search can also be added with their own **Add** button. The assistant can add papers from arXiv only, so use **Add paper** for local PDFs. Give it a project page or blog post instead, and it reads the page to find the paper's arXiv id, often in a citation near the end. To stop a batch, press stop in the chat, which also stops any generation it started.
 
 When a turn is finished and nothing is waiting for approval, the assistant can offer a few next steps as buttons under its reply. Clicking one sends it as your next message and nothing more, so any change it leads to still needs your approval.
 
@@ -128,7 +129,7 @@ Settings are stored in `~/.config/wenqu/config.json` (mode 600). You will normal
 |---|---|
 | `DOUBAO_API_KEY` | Doubao API key; takes precedence over the config file |
 | `WENQU_CONFIG_DIR` | Location of the config directory |
-| `NODE_USE_ENV_PROXY=1` with `HTTPS_PROXY` | Send arXiv downloads through a proxy (Node 24 or later) |
+| `NODE_USE_ENV_PROXY=1` with `HTTPS_PROXY` | Send arXiv downloads and the assistant's web requests through a proxy (Node 24 or later) |
 
 ## Your data
 
@@ -180,10 +181,10 @@ Paper content is sent to the agent service you choose, and so are the parts of a
 
 - **Local only.** The server listens on `127.0.0.1` and rejects requests from other Hosts and Origins, so malicious websites can't reach it through your browser.
 - **Papers are untrusted data.** A PDF may contain prompt injection, so agents run in an empty temporary directory. Claude Code, pi and DeepSeek Harness have all tools disabled, and Codex uses a read-only sandbox. Codex has no option to disable tools completely, so it can still read local files, but it can't write to them and has no network access by default.
-- **The assistant can only ask.** Its agent has no tools either. It writes down what it wants to do, and the server checks the request, describes it to you from the app's own data, and runs only what you approve. A paper with hidden instructions can at most put a request in front of you, so read the card before approving. Your library's details go to the agent service without asking. Searching arXiv doesn't ask first either, so a query could carry a little text from something the assistant has read; every query is shown in the chat, and it can only go to arXiv.
+- **The assistant can only ask.** Its agent has no tools either. It writes down what it wants to do, and the server checks the request, describes it to you from the app's own data, and runs only what you approve. A paper with hidden instructions can at most put a request in front of you, so read the card before approving. Your library's details go to the agent service without asking. Searching arXiv or the web doesn't ask first either, so a query could carry a little text from something the assistant has read; every query is shown in the chat, and goes only to arXiv or the search engine. It opens a web page without asking only when the address is on a site you wrote, or came exactly as it is from a search result or a page it opened, so it can't make up an address that carries your data away without a card. Pages are opened by the server, never on this computer or your local network, and what they say reaches the agent as data, like a paper.
 - **Repositories are untrusted too.** A linked repository is only fetched when you click, only from `https://github.com/<owner>/<repo>` with both parts strictly checked, and never with a shell. Clones are bare, with no working tree, so its symlinks and hooks can't do anything, and files are read out of git's object store. The agent has no shell or real tools: it can only ask the server to list, read or search that one repository at that one commit, and it can't choose another repository or a URL. Results reach it marked as data, but a README addressed to an AI can still sway its answer, so treat answers with the same care as the repository itself. What it reads goes to your agent service, so don't link anything you wouldn't send there. Your git settings still apply, so a private repository your git can reach can be linked.
 - **Output is sanitized.** Agent output passes through DOMPurify before rendering, and only the app's own images load, which stops content from leaking through remote image URLs.
-- **Imports are restricted.** arXiv import only downloads from `arxiv.org`, and never fetches arbitrary URLs.
+- **Imports are restricted.** arXiv import only downloads from `arxiv.org`. Papers are only ever added from there, even when the assistant found them on another page.
 
 If you find a security issue, please contact the maintainers privately instead of disclosing it publicly.
 
@@ -205,7 +206,7 @@ If you find a security issue, please contact the maintainers privately instead o
   - The agent only reads the code. It runs nothing, so it can't confirm that the code behaves as written or reproduces the paper's results.
   - Detection can miss a repository, for example when a line break in the PDF loses a hyphen in its name, and can rank a dependency first. Repositories over 500 MB aren't fetched.
   - Each question gets up to 8 steps, and each step starts the CLI again, so these answers are slower and use more of your agent quota. Citations can't link to a path containing `[` or `]`.
-- **Assistant:** finds and adds papers on arXiv only, can't add local PDFs itself, and has no notion of citations between papers, so "related" comes from keyword search. Each step starts its CLI again, so long conversations are slow and use more of your agent quota.
+- **Assistant:** adds papers from arXiv only, can't add local PDFs or PDFs from other sites itself, and reads web pages as text without running their scripts. It searches the web by reading search engines' result pages, which sometimes turn it away. It has no notion of citations between papers, so "related" comes from keyword search. Each step starts its CLI again, so long conversations are slow and use more of your agent quota.
 
 AI-generated content can be wrong, so check it against the source before publishing. Before reusing a paper's text or figures, also confirm what its license allows.
 
