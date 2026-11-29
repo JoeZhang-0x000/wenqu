@@ -12,6 +12,13 @@ import type { SelectionAsk } from './PdfViewer';
 import { RepoLink } from './RepoLink';
 import { MessageChips } from './ui';
 
+/** A passage quoted from a PDF; in a collection, `source` is the paper it's from. */
+interface Quote {
+  text: string;
+  page?: number;
+  source?: string;
+}
+
 const starters = () => [t('一句话总结这篇论文'), t('核心贡献是什么？'), t('给这篇论文打上标签'), t('找几篇和这篇相近的论文')];
 const collectionStarters = () => [t('这几篇论文的共同点和分歧是什么？'), t('对比它们的方法和实验结果'), t('再找几篇相关论文加进这个合集'), t('为这个合集写一篇综述博客')];
 
@@ -26,7 +33,8 @@ export function ChatPanel({
   sources,
 }: {
   paperId: string;
-  ask?: (SelectionAsk & { nonce: number }) | null;
+  /** In a collection, `source` is the paper the selection is from. */
+  ask?: (SelectionAsk & { nonce: number; source?: string }) | null;
   /** `source` is the paper a collection's citation points into. */
   onCite(page: number, source?: string): void;
   /** A collection's papers in order, which number the citations of a reply still being written. */
@@ -58,7 +66,7 @@ export function ChatPanel({
   const agent = agents?.find((a) => a.backend === harness);
   const [input, setInput] = useState('');
   const attachments = useAttachments(harness);
-  const [quote, setQuote] = useState<{ text: string; page?: number } | null>(null);
+  const [quote, setQuote] = useState<Quote | null>(null);
   const logRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const handledAsk = useRef<number>(0);
@@ -90,7 +98,7 @@ export function ChatPanel({
   }, [messages.length, actionCount, streamed, showHistory, suggestions.length]);
 
   /** A chip sends only its own text, so it leaves what's being typed, any quote and any images in place. */
-  const send = async (text: string, selection?: { text: string; page?: number } | null, fromChip = false) => {
+  const send = async (text: string, selection?: Quote | null, fromChip = false) => {
     const images = fromChip ? [] : attachments.images;
     if ((!text.trim() && !images.length) || running || !harness || attachments.busy) return;
     if (!fromChip) {
@@ -100,7 +108,7 @@ export function ChatPanel({
     }
     setAnswered(messages.at(-1)?.at);
     setShowHistory(false);
-    const body = { message: text, selection: selection?.text, page: selection?.page, images };
+    const body = { message: text, selection: selection?.text, page: selection?.page, source: selection?.source, images };
     try {
       if (sessionId) {
         const res = await api<{ message: AssistantMessage }>(`/assistant/sessions/${sessionId}/messages`, { body });
@@ -123,7 +131,7 @@ export function ChatPanel({
   useEffect(() => {
     if (!ask || handledAsk.current === ask.nonce) return;
     handledAsk.current = ask.nonce;
-    const selection = { text: ask.selection, page: ask.page };
+    const selection = { text: ask.selection, page: ask.page, source: ask.source };
     setShowHistory(false);
     if (ask.prompt && !running) {
       void send(ask.prompt, selection);
@@ -165,6 +173,11 @@ export function ChatPanel({
   };
 
   const title = sessions?.find((s) => s.id === sessionId)?.title ?? t('新会话');
+  /** A quoted page, numbered like a citation when it's from one of a collection's papers. */
+  const where = (page: number, source?: string) => {
+    const n = source ? (sources?.indexOf(source) ?? -1) + 1 : 0;
+    return n ? `${n}·p.${page}` : `p.${page}`;
+  };
   /** In a collection, [2:p.5] points into its second paper, as numbered when the reply was written. */
   const citeWith = (list?: string[]) =>
     inCollection
@@ -240,8 +253,8 @@ export function ChatPanel({
             m.role === 'user' ? (
               <div className="msg user" key={i}>
                 {m.selection && (
-                  <blockquote className="quote" onClick={() => m.page && onCite(m.page)}>
-                    {m.page && <span className="mono">p.{m.page}</span>} {m.selection}
+                  <blockquote className="quote" onClick={() => m.page && onCite(m.page, m.source)}>
+                    {m.page && <span className="mono">{where(m.page, m.source)}</span>} {m.selection}
                   </blockquote>
                 )}
                 {sessionId && <MessageImages sessionId={sessionId} images={m.images} />}
@@ -296,7 +309,7 @@ export function ChatPanel({
         )}
         {quote && (
           <div className="quote-chip">
-            <span>{quote.page && <b className="mono">p.{quote.page} </b>}{quote.text}</span>
+            <span>{quote.page && <b className="mono">{where(quote.page, quote.source)} </b>}{quote.text}</span>
             <button className="icon" title={t('移除引用')} onClick={() => setQuote(null)}><X size={13} /></button>
           </div>
         )}

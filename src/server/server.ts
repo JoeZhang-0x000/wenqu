@@ -36,7 +36,7 @@ import { DoubaoError, synthesizePodcast } from './doubao.js';
 import { FIGURES_VERSION, byPosition, extractFigures, figurePath, figuresSupported, inlineFigures, keepKnownFigures } from './figures.js';
 import { Jobs, type JobContext } from './jobs.js';
 import { PDFJS_DIR, pageMarkedText } from './pdf.js';
-import { blogPrompt, collectionSource, paperSource, parseTagReply, scriptPrompt, tagsPrompt, type SourceFigure } from './prompts.js';
+import { blogPrompt, collectionSource, paperSource, parseTagReply, scriptPrompt, tagsPrompt, type SourceFigure, type WebReference } from './prompts.js';
 import { RepoStore, type RepoStoreOptions } from './repo.js';
 import { REPO_LINKS_VERSION, rankRepoCandidates, readPdfLinks, type PdfLink } from './repo-detect.js';
 import type { AssistantCollection, AssistantPaper } from './prompts.js';
@@ -502,9 +502,18 @@ export function createApp({ config, devOrigin, restart, repos: repoOptions }: Ap
 
   api.post('/papers/:id/blogs', json, (req, res) => res.json(startBlog(req.params.id, req.body ?? {})));
 
+  /** Web pages a post or episode draws on, which only the assistant passes, from pages its chat opened. */
+  function referencesOf(value: unknown): WebReference[] | undefined {
+    if (value === undefined) return undefined;
+    const ok = (r: any) => r && typeof r.url === 'string' && typeof r.text === 'string' && (r.title === undefined || typeof r.title === 'string');
+    if (!Array.isArray(value) || !value.every(ok)) throw new BadRequest(t('请求无效'));
+    return value.length ? value.map(({ url, title, text }) => ({ url, title, text })) : undefined;
+  }
+
   function startBlog(paperId: string, body: Record<string, any>) {
     const defaults = config.get().blog;
     const { style = defaults.style, language = defaults.language, instructions, mode = 'digest' } = body;
+    const references = referencesOf(body.references);
     const customStyle = body.customStyle ?? defaults.customStyle;
     const withFigures = body.figures !== false;
     const title = validateOwner(paperId);
@@ -516,7 +525,7 @@ export function createApp({ config, devOrigin, restart, repos: repoOptions }: Ap
       progress({ done: 0, note: t('正在写作') });
       const raw = await runAgent({
         ...agent,
-        ...blogPrompt({ source, style, customStyle, language, instructions }),
+        ...blogPrompt({ source, style, customStyle, language, instructions, references }),
         onDelta: delta,
         signal,
       });
@@ -599,6 +608,7 @@ export function createApp({ config, devOrigin, restart, repos: repoOptions }: Ap
       engine: body.engine ?? defaults.engine,
       speakers: (body.speakers ?? defaults.speakers) as [string, string],
       instructions: body.instructions as string | undefined,
+      references: referencesOf(body.references),
       autoSynthesize: Boolean(body.autoSynthesize),
       mode: (body.mode ?? 'digest') as CollectionMode,
     };
@@ -991,15 +1001,15 @@ export function createApp({ config, devOrigin, restart, repos: repoOptions }: Ap
     res.json(assistant.list({ paperId }));
   });
   api.get('/assistant/sessions/:id', (req, res) => res.json(assistant.get(req.params.id)));
-  /** With `paper`, the chat sits beside that paper, and `selection` and `page` quote it. With a collection's id, it sits inside that collection. */
+  /** With `paper`, the chat sits beside that paper, and `selection` and `page` quote it. With a collection's id, it sits inside that collection, and `source` says which of its papers is quoted. */
   api.post('/assistant/sessions', withImages, (req, res) => {
-    const { message, harness, model, thinking, paper, selection, page, images } = req.body ?? {};
+    const { message, harness, model, thinking, paper, selection, page, source, images } = req.body ?? {};
     if (paper !== undefined && typeof paper !== 'string') throw new BadRequest(t('请求无效'));
-    res.json(assistant.create(String(message ?? ''), harnessOf(harness), String(model ?? ''), String(thinking ?? ''), { paperId: paper, selection, page }, images));
+    res.json(assistant.create(String(message ?? ''), harnessOf(harness), String(model ?? ''), String(thinking ?? ''), { paperId: paper, selection, page, source }, images));
   });
   api.post('/assistant/sessions/:id/messages', withImages, (req, res) => {
-    const { message, selection, page, images } = req.body ?? {};
-    res.json(assistant.send(req.params.id, String(message ?? ''), { selection, page }, images));
+    const { message, selection, page, source, images } = req.body ?? {};
+    res.json(assistant.send(req.params.id, String(message ?? ''), { selection, page, source }, images));
   });
   api.get('/assistant/sessions/:id/images/:name', (req, res) => {
     const name = req.params.name;

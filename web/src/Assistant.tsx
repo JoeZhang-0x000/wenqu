@@ -337,9 +337,21 @@ function ApprovalCard({ sessionId, actions, locked, onSession }: { sessionId: st
   const chosen = actions.filter((a) => !skipped.includes(a.id)).map((a) => a.id);
   const onlyReads = actions.every((a) => a.access === 'read');
 
+  // Rewritten text is saved when the field loses focus, and before approving, so what runs is what the card shows.
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const draftKey = (action: AssistantAction, key: string) => `${action.id}:${key}`;
+  const unsaved = () =>
+    actions.flatMap((a) => (a.texts ?? []).flatMap((f) => {
+      const draft = drafts[draftKey(a, f.key)];
+      return draft !== undefined && draft.trim() !== f.value ? [{ action: a, key: f.key, value: draft }] : [];
+    }));
+
   const decide = async (approve: string[], allowReads = false) => {
     setBusy(true);
     try {
+      for (const change of unsaved()) {
+        if (approve.includes(change.action.id)) await patch(change.action, change.key, change.value);
+      }
       const reject = actions.map((a) => a.id).filter((id) => !approve.includes(id));
       await api(`/assistant/sessions/${sessionId}/decide`, { body: { approve, reject, allowReads } });
       bumpLibrary();
@@ -356,10 +368,13 @@ function ApprovalCard({ sessionId, actions, locked, onSession }: { sessionId: st
   };
 
   // Approving waits for this, so what runs is always what the card shows.
+  const patch = async (action: AssistantAction, key: string, value: string) =>
+    onSession(await api<AssistantSession>(`/assistant/sessions/${sessionId}/actions/${action.id}`, { method: 'PATCH', body: { [key]: value } }));
+
   const edit = async (action: AssistantAction, key: string, value: string) => {
     setBusy(true);
     try {
-      onSession(await api<AssistantSession>(`/assistant/sessions/${sessionId}/actions/${action.id}`, { method: 'PATCH', body: { [key]: value } }));
+      await patch(action, key, value);
     } catch (err) {
       fail(err);
     } finally {
@@ -393,6 +408,23 @@ function ApprovalCard({ sessionId, actions, locked, onSession }: { sessionId: st
                 ))}
               </div>
             ) : null}
+            {a.texts?.map((f) => {
+              const value = drafts[draftKey(a, f.key)] ?? f.value;
+              return (
+                <label key={f.key} className="action-text">
+                  <span>{f.label}</span>
+                  <textarea
+                    rows={Math.min(8, Math.max(2, value.split('\n').length))}
+                    value={value}
+                    maxLength={f.max}
+                    placeholder={t('写给生成它的 Agent：角度、读者、要讲和不讲的点。留空则只按风格设置写。')}
+                    disabled={busy || locked}
+                    onChange={(e) => setDrafts({ ...drafts, [draftKey(a, f.key)]: e.target.value })}
+                    onBlur={() => value.trim() !== f.value && edit(a, f.key, value)}
+                  />
+                </label>
+              );
+            })}
             <Details action={a} />
           </li>
         ))}

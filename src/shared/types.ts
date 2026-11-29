@@ -434,6 +434,8 @@ export interface AssistantAction {
   details?: { label: string; value: string; before?: string }[];
   /** What the user can change on the card before approving. Only these keys, and only these choices, can be set. */
   options?: { key: string; label: string; value: string; choices: Option[] }[];
+  /** Text the user can rewrite on the card before approving, up to `max` characters. Empty leaves it out. */
+  texts?: { key: string; label: string; value: string; max: number }[];
   status: AssistantActionStatus;
   /** What the agent is told happened. */
   result?: string;
@@ -457,9 +459,11 @@ export interface AssistantMessage {
   error?: boolean;
   /** What the user might send next, from a turn's final reply. Never part of `content`. */
   suggestions?: string[];
-  /** Text the user had selected in the PDF when asking, in a chat about a paper. */
+  /** Text the user had selected in the PDF when asking, in a chat about a paper or a collection. */
   selection?: string;
   page?: number;
+  /** In a collection's chat, the paper the selection is from. */
+  source?: string;
   /** The repository and commit this reply could read, which its code citations point at. */
   repo?: RepoRef;
   /** In a collection's chat, the papers this reply could read, in the order its [n:p.N] citations number them. */

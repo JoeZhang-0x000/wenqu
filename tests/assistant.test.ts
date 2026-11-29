@@ -714,7 +714,74 @@ describe('Assistant', () => {
       const long = 'y'.repeat(1500);
       say(block({ tool: 'update_paper', args: { paper: paperId, abstract: long } }, { tool: 'generate_blog', args: { paper: paperId, instructions: long } }));
       const id = await start();
-      for (const action of actionsOf(id)) expect(action.details?.some((d) => d.value === long)).toBe(true);
+      const [edit, blog] = actionsOf(id);
+      expect(edit.details?.some((d) => d.value === long)).toBe(true);
+      expect(blog.texts?.[0]).toMatchObject({ key: 'instructions', value: long });
+    });
+
+    describe('what a post or episode takes from the chat', () => {
+      it('hands the writer the brief the user approved and the pages the chat opened', async () => {
+        say(
+          block({ tool: 'fetch_url', args: { url: 'https://project.example/' } }),
+          block({ tool: 'generate_podcast', args: { paper: paperId, brief: 'Focus on the ablations.', sources: ['project.example'] } }),
+          'Waiting.',
+        );
+        const id = await start('看看 https://project.example 然后做一期播客');
+        const action = actionsOf(id)[1];
+        expect(action.status).toBe('pending');
+        expect(action.args).toMatchObject({ engine: 'agent', instructions: 'Focus on the ablations.', sources: ['https://project.example/'] });
+        expect(action.texts).toEqual([expect.objectContaining({ key: 'instructions', value: 'Focus on the ablations.' })]);
+        expect(action.details?.find((d) => d.value.includes('project.example'))).toBeTruthy();
+
+        const session = assistant.editAction(id, action.id, { instructions: '  Focus on the ablations, for engineers.  ' });
+        expect(session.messages.flatMap((m) => m.actions ?? [])[1].args.instructions).toBe('Focus on the ablations, for engineers.');
+        say('Done.');
+        await approveAll(id);
+        const body = vi.mocked(deps.startPodcast).mock.calls[0][1] as { instructions: string; references: { url: string; title: string; text: string }[] };
+        expect(body.instructions).toBe('Focus on the ablations, for engineers.');
+        expect(body.references).toHaveLength(1);
+        expect(body.references[0]).toMatchObject({ url: 'https://project.example/', title: 'Evolving Infra' });
+        expect(body.references[0].text).toContain('[Tech report](https://arxiv.org/abs/2611.12304)');
+        expect(body.references[0].text).not.toContain('Address:');
+        expect(body.references[0].text.length).toBeLessThanOrEqual(20_001);
+      });
+
+      it('lets the user clear the brief, and refuses one too long', async () => {
+        say(block({ tool: 'generate_blog', args: { paper: paperId, brief: 'Keep it short.' } }));
+        const id = await start();
+        const [action] = actionsOf(id);
+        expect(() => assistant.editAction(id, action.id, { instructions: 'z'.repeat(4001) })).toThrow();
+        expect(() => assistant.editAction(id, action.id, { instructions: 42 })).toThrow();
+        const session = assistant.editAction(id, action.id, { instructions: '   ' });
+        const edited = session.messages.flatMap((m) => m.actions ?? [])[0];
+        expect(edited.args).not.toHaveProperty('instructions');
+        expect(edited.texts?.[0].value).toBe('');
+      });
+
+      it('offers a brief to write even when the agent gave none', async () => {
+        say(block({ tool: 'generate_blog', args: { paper: paperId } }));
+        const id = await start();
+        const [action] = actionsOf(id);
+        expect(action.texts).toEqual([expect.objectContaining({ key: 'instructions', value: '' })]);
+        const session = assistant.editAction(id, action.id, { instructions: 'For newcomers.' });
+        expect(session.messages.flatMap((m) => m.actions ?? [])[0].args.instructions).toBe('For newcomers.');
+      });
+
+      it('refuses sources the chat never opened', async () => {
+        say(
+          block({ tool: 'web_search', args: { query: 'evolving infra' } }),
+          block(
+            { tool: 'generate_blog', args: { paper: paperId, sources: ['https://project.example/'] } },
+            { tool: 'generate_podcast', args: { paper: paperId, sources: 'https://project.example/' } },
+          ),
+          'Sorry.',
+        );
+        const id = await start('write about it');
+        const [, blog, podcast] = actionsOf(id);
+        expect(blog.status).toBe('failed');
+        expect(blog.result).toContain("wasn't opened with fetch_url");
+        expect(podcast.status).toBe('failed');
+      });
     });
 
     it('counts the papers in a collection, not the ways of naming them', async () => {
@@ -1297,18 +1364,29 @@ describe('Assistant', () => {
       expect(vault.getCollection(collectionId)).toMatchObject({ title: 'Renamed', paperIds: [paperId, other] });
     });
 
-    it('quotes nothing, and carries on once the collection is deleted', async () => {
+    it('quotes only its own papers, and carries on once the collection is deleted', async () => {
       say('Fine.');
       const { sessionId } = assistant.create('hi', 'claude', '', '', { paperId: collectionId, selection: 'some text', page: 2 });
       await idle(sessionId);
       expect(assistant.get(sessionId).messages[0].selection).toBeUndefined();
+
+      say('Noted.');
+      assistant.send(sessionId, 'and this?', { selection: 'a passage', page: 2, source: 'not-a-member' });
+      await idle(sessionId);
+      expect(assistant.get(sessionId).messages.at(-2)).not.toHaveProperty('selection');
+
+      say('That one.');
+      assistant.send(sessionId, 'why?', { selection: 'a passage', page: 2, source: other });
+      await idle(sessionId);
+      expect(assistant.get(sessionId).messages.at(-2)).toMatchObject({ selection: 'a passage', page: 2, source: other });
+      expect(requests.at(-1)!.prompt).toContain(`selected this passage on page 2 of the paper with id "${other}"`);
 
       vault.trashCollection(collectionId);
       expect(assistant.get(sessionId).paperTitle).toBeUndefined();
       say('It is gone.');
       assistant.send(sessionId, 'still there?');
       await idle(sessionId);
-      expect(requests[1].system).toContain('has since been deleted');
+      expect(requests.at(-1)!.system).toContain('has since been deleted');
       expect(lastMessage(sessionId)).toMatchObject({ content: 'It is gone.' });
       expect(lastMessage(sessionId).sources).toBeUndefined();
     });
