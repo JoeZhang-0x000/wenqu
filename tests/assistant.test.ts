@@ -128,8 +128,9 @@ describe('Assistant', () => {
           meta: { arxivId: input, title: `Title of ${input}`, authors: ['B'] },
         })),
       ),
-      importArxiv: vi.fn(async (v: Vault, input: string) => {
-        const { meta, duplicate } = await v.importPdf(zh, 'x.pdf', { arxivId: input, title: `Title of ${input}` });
+      importPaper: vi.fn(async (v: Vault, input: string) => {
+        const known = input.startsWith('http') ? { sourceUrl: input, title: 'Found by its link' } : { arxivId: input, title: `Title of ${input}` };
+        const { meta, duplicate } = await v.importPdf(zh, 'x.pdf', known);
         return { meta, duplicate };
       }),
       searchWeb: vi.fn(async () => [{ title: 'Project page', url: 'https://project.example/', snippet: 'About it' }]),
@@ -222,7 +223,7 @@ describe('Assistant', () => {
     });
 
     it.each([
-      ['add_arxiv', { input: '2401.00001' }],
+      ['add_paper', { input: '2401.00001' }],
       ['update_paper', { paper: 'PAPER', title: 'New' }],
       ['tag_paper', { paper: 'PAPER', add: ['pruning'] }],
       ['delete_paper', { paper: 'PAPER' }],
@@ -234,7 +235,7 @@ describe('Assistant', () => {
       say(block({ tool, args: filled }));
       const id = await start();
       expect(actionsOf(id)[0]).toMatchObject({ status: 'pending', access: 'write' });
-      expect(deps.importArxiv).not.toHaveBeenCalled();
+      expect(deps.importPaper).not.toHaveBeenCalled();
       expect(deps.startPodcast).not.toHaveBeenCalled();
       expect(vault.getPaper(paperId).title).not.toBe('New');
     });
@@ -683,7 +684,7 @@ describe('Assistant', () => {
 
     it('does not add a paper that is already in the library', async () => {
       vi.mocked(deps.lookupArxiv).mockResolvedValueOnce([{ input: '2401.00001', id: '2401.00001', status: 'found', paperId }]);
-      say(block({ tool: 'add_arxiv', args: { input: '2401.00001' } }), 'It is already there.');
+      say(block({ tool: 'add_paper', args: { input: '2401.00001' } }), 'It is already there.');
       const id = await start();
       expect(actionsOf(id)[0].status).toBe('failed');
       expect(requests[1].prompt).toContain('Already in the library');
@@ -799,11 +800,11 @@ describe('Assistant', () => {
     });
 
     it('caps how many actions one reply can ask for', async () => {
-      const calls = Array.from({ length: 40 }, (_, i) => ({ tool: 'search_arxiv', args: { query: `q${i}` } }));
+      const calls = Array.from({ length: 60 }, (_, i) => ({ tool: 'search_arxiv', args: { query: `q${i}` } }));
       say(block(...calls), 'Done.');
       const id = await start();
-      expect(actionsOf(id)).toHaveLength(31);
-      expect(deps.searchArxiv).toHaveBeenCalledTimes(30);
+      expect(actionsOf(id)).toHaveLength(51);
+      expect(deps.searchArxiv).toHaveBeenCalledTimes(50);
     });
   });
 
@@ -872,7 +873,7 @@ describe('Assistant', () => {
 
     it('adds a paper with its tags on one approval', async () => {
       vault.updatePaper(paperId, { tags: ['LLM'] });
-      say(block({ tool: 'add_arxiv', args: { input: '2401.00001', tags: ['llm', 'pruning'] } }), 'Done.');
+      say(block({ tool: 'add_paper', args: { input: '2401.00001', tags: ['llm', 'pruning'] } }), 'Done.');
       const id = await start();
       const [action] = actionsOf(id);
       expect(action.status).toBe('pending');
@@ -883,7 +884,7 @@ describe('Assistant', () => {
     });
 
     it('adds a paper without tags when none are given', async () => {
-      say(block({ tool: 'add_arxiv', args: { input: '2401.00001' } }), 'Done.');
+      say(block({ tool: 'add_paper', args: { input: '2401.00001' } }), 'Done.');
       const id = await start();
       expect(actionsOf(id)[0].args).toEqual({ input: '2401.00001' });
       await approveAll(id);
@@ -891,11 +892,55 @@ describe('Assistant', () => {
     });
 
     it('tags a paper that an earlier action in the block adds', async () => {
-      say(block({ tool: 'add_arxiv', args: { input: '2401.00001' } }, { tool: 'tag_paper', args: { paper: '2401.00001', add: ['pruning'] } }), 'Done.');
+      say(block({ tool: 'add_paper', args: { input: '2401.00001' } }, { tool: 'tag_paper', args: { paper: '2401.00001', add: ['pruning'] } }), 'Done.');
       const id = await start();
       expect(actionsOf(id).map((a) => a.status)).toEqual(['pending', 'pending']);
       await approveAll(id);
       expect(vault.findArxiv('2401.00001')?.tags).toEqual(['pruning']);
+    });
+
+    it('adds a paper from any link, and names it by that link later in the block', async () => {
+      const url = 'https://openreview.net/forum?id=abc';
+      say(
+        block(
+          { tool: 'add_paper', args: { input: 'openreview.net/forum?id=abc#reviews', tags: ['pruning'] } },
+          { tool: 'tag_paper', args: { paper: url, add: ['vision'] } },
+        ),
+        'Done.',
+      );
+      const id = await start();
+      const [add, tag] = actionsOf(id);
+      expect(add).toMatchObject({ status: 'pending', args: { input: url, tags: ['pruning'] } });
+      expect(add.summary).toContain('openreview.net/forum?id=abc');
+      expect(add.details).toContainEqual({ label: expect.any(String), value: url });
+      expect(tag.status).toBe('pending');
+      expect(deps.lookupArxiv).not.toHaveBeenCalled();
+      await approveAll(id);
+      expect(deps.importPaper).toHaveBeenCalledWith(vault, url, expect.any(AbortSignal));
+      expect(vault.findSource(url)?.tags).toEqual(['pruning', 'vision']);
+      expect(actionsOf(id)[0].note).toBe('Found by its link');
+    });
+
+    it('does not add a link that is already in the library', async () => {
+      await vault.importPdf(zh, 'x.pdf', { sourceUrl: 'https://files.example.edu/a.pdf' });
+      say(block({ tool: 'add_paper', args: { input: 'https://files.example.edu/a.pdf' } }), 'It is already there.');
+      const id = await start();
+      expect(actionsOf(id)[0]).toMatchObject({ status: 'failed', result: 'Already in the library.' });
+    });
+
+    it('turns down what is not a link, a DOI or an arXiv id', async () => {
+      say(block({ tool: 'add_paper', args: { input: 'some paper about pruning' } }), 'Sorry.');
+      const id = await start();
+      expect(actionsOf(id)[0]).toMatchObject({ status: 'failed', result: expect.stringContaining('not an arXiv id, a DOI or a web address') });
+    });
+
+    it('still runs add_arxiv, which older chats may ask for, without offering it', async () => {
+      say(block({ tool: 'add_arxiv', args: { input: '2401.00001' } }), 'Done.');
+      const id = await start();
+      expect(requests[0].system).toContain('- add_paper');
+      expect(requests[0].system).not.toContain('- add_arxiv');
+      await approveAll(id);
+      expect(vault.findArxiv('2401.00001')).toBeTruthy();
     });
   });
 
@@ -903,7 +948,7 @@ describe('Assistant', () => {
     it('adds papers and generates episodes for them on one approval', async () => {
       say(
         block(
-          { tool: 'add_arxiv', args: { input: '2401.00001' } },
+          { tool: 'add_paper', args: { input: '2401.00001' } },
           { tool: 'generate_podcast', args: { paper: '2401.00001', style: 'brief' } },
           { tool: 'generate_podcast', args: { paper: paperId } },
         ),
@@ -962,11 +1007,11 @@ describe('Assistant', () => {
     it('runs on the paper the card named, even if another version arrives first', async () => {
       const existing = (await vault.importPdf(zh, 'x.pdf', { arxivId: '2401.00001v3', title: 'Third version' })).meta.id;
       vi.mocked(deps.lookupArxiv).mockResolvedValueOnce([{ input: '2401.00001v1', id: '2401.00001v1', status: 'found', meta: { arxivId: '2401.00001v1', title: 'First version', authors: [] } }]);
-      vi.mocked(deps.importArxiv).mockImplementationOnce(async (v: Vault) => {
+      vi.mocked(deps.importPaper).mockImplementationOnce(async (v: Vault) => {
         const { meta, duplicate } = await v.importPdf(Buffer.concat([zh, Buffer.from('%v1')]), 'y.pdf', { arxivId: '2401.00001v1', title: 'First version' });
         return { meta, duplicate };
       });
-      say(block({ tool: 'add_arxiv', args: { input: '2401.00001v1' } }, { tool: 'generate_podcast', args: { paper: '2401.00001' } }), 'Done.');
+      say(block({ tool: 'add_paper', args: { input: '2401.00001v1' } }, { tool: 'generate_podcast', args: { paper: '2401.00001' } }), 'Done.');
       const id = await start();
       const [, generate] = actionsOf(id);
       expect(generate.summary).toContain('Third version');
@@ -976,7 +1021,7 @@ describe('Assistant', () => {
     });
 
     it('does not generate for a paper whose import was rejected or failed', async () => {
-      say(block({ tool: 'add_arxiv', args: { input: '2401.00001' } }, { tool: 'generate_podcast', args: { paper: '2401.00001' } }), 'The second failed.');
+      say(block({ tool: 'add_paper', args: { input: '2401.00001' } }, { tool: 'generate_podcast', args: { paper: '2401.00001' } }), 'The second failed.');
       const id = await start();
       const [add, generate] = actionsOf(id);
       assistant.decide(id, { approve: [generate.id], reject: [add.id] });
@@ -992,8 +1037,8 @@ describe('Assistant', () => {
     });
 
     it('carries on with the rest when one fails', async () => {
-      vi.mocked(deps.importArxiv).mockRejectedValueOnce(new Error('offline'));
-      say(block({ tool: 'add_arxiv', args: { input: '2401.00001' } }, { tool: 'update_paper', args: { paper: paperId, year: 1999 } }), 'One failed.');
+      vi.mocked(deps.importPaper).mockRejectedValueOnce(new Error('offline'));
+      say(block({ tool: 'add_paper', args: { input: '2401.00001' } }, { tool: 'update_paper', args: { paper: paperId, year: 1999 } }), 'One failed.');
       const id = await start();
       await approveAll(id);
       expect(actionsOf(id).map((a) => a.status)).toEqual(['failed', 'done']);
@@ -1048,8 +1093,8 @@ describe('Assistant', () => {
 
   describe('retrying', () => {
     it('runs a failed action again as approved, without calling the agent', async () => {
-      vi.mocked(deps.importArxiv).mockRejectedValueOnce(new Error('offline'));
-      say(block({ tool: 'add_arxiv', args: { input: '2401.00001' } }), 'It failed.');
+      vi.mocked(deps.importPaper).mockRejectedValueOnce(new Error('offline'));
+      say(block({ tool: 'add_paper', args: { input: '2401.00001' } }), 'It failed.');
       const id = await start();
       await approveAll(id);
       const [action] = actionsOf(id);
@@ -1071,8 +1116,8 @@ describe('Assistant', () => {
     });
 
     it('can fail again and still be retried', async () => {
-      vi.mocked(deps.importArxiv).mockRejectedValueOnce(new Error('offline')).mockRejectedValueOnce(new Error('still offline'));
-      say(block({ tool: 'add_arxiv', args: { input: '2401.00001' } }), 'It failed.');
+      vi.mocked(deps.importPaper).mockRejectedValueOnce(new Error('offline')).mockRejectedValueOnce(new Error('still offline'));
+      say(block({ tool: 'add_paper', args: { input: '2401.00001' } }), 'It failed.');
       const id = await start();
       await approveAll(id);
       assistant.retry(id, [actionsOf(id)[0].id]);
@@ -1139,8 +1184,8 @@ describe('Assistant', () => {
 
     it('refuses to retry while the chat is busy', async () => {
       let release!: (text: string) => void;
-      vi.mocked(deps.importArxiv).mockRejectedValueOnce(new Error('offline'));
-      say(block({ tool: 'add_arxiv', args: { input: '2401.00001' } }), 'It failed.', () => new Promise<string>((resolve) => (release = resolve)));
+      vi.mocked(deps.importPaper).mockRejectedValueOnce(new Error('offline'));
+      say(block({ tool: 'add_paper', args: { input: '2401.00001' } }), 'It failed.', () => new Promise<string>((resolve) => (release = resolve)));
       const id = await start();
       await approveAll(id);
       assistant.send(id, 'hello');
@@ -1179,7 +1224,7 @@ describe('Assistant', () => {
         await new Promise<void>((resolve) => (release = resolve));
         return inputs.map((input) => ({ input, id: input, status: 'found' as const }));
       });
-      say(block({ tool: 'add_arxiv', args: { input: '2401.00001' } }));
+      say(block({ tool: 'add_paper', args: { input: '2401.00001' } }));
       const { sessionId, job } = assistant.create('hi', 'claude', '', '');
       await vi.waitFor(() => expect(release).toBeTruthy());
       jobs.cancel(job.id);
@@ -1247,9 +1292,9 @@ describe('Assistant', () => {
 
     it('stops after too many steps rather than looping', async () => {
       const again = block({ tool: 'search_arxiv', args: { query: 'x' } });
-      say(...Array.from({ length: 12 }, () => again));
+      say(...Array.from({ length: 30 }, () => again));
       const id = await start();
-      expect(requests).toHaveLength(12);
+      expect(requests).toHaveLength(30);
       expect(lastMessage(id).error).toBe(true);
     });
 
@@ -1325,7 +1370,7 @@ describe('Assistant', () => {
     it('adds a paper it finds and takes one out, on one approval', async () => {
       say(
         block(
-          { tool: 'add_arxiv', args: { input: '2401.00002' } },
+          { tool: 'add_paper', args: { input: '2401.00002' } },
           { tool: 'update_collection', args: { collection: collectionId, add: ['2401.00002'], remove: [other] } },
         ),
       );

@@ -28,7 +28,8 @@ import {
 import { runAgent } from './agents.js';
 import { detectAgents } from './harness.js';
 import { applyUpdate, updateStatus } from './update.js';
-import { importArxiv, lookupArxiv, searchArxiv } from './arxiv.js';
+import { lookupArxiv, searchArxiv } from './arxiv.js';
+import { importPaper, lookupPapers } from './link.js';
 import { fetchPage, searchWeb } from './web.js';
 import { Config, expandHome, repoCacheDir } from './config.js';
 import { chooseCover, locateFirstFigurePage, pickCoverFigure } from './cover.js';
@@ -50,7 +51,7 @@ const MAX_PAPER_CHARS = 150_000;
 const MAX_DIRECT_INPUT = 20_000;
 const MAX_PDF_BYTES = 200 * 1024 * 1024;
 const MAX_COLLECTION_PAPERS = 12;
-const MAX_ARXIV_LOOKUP = 50;
+const MAX_LINK_LOOKUP = 50;
 /** The opening of a paper says enough to tag it. */
 const MAX_TAGGING_CHARS = 8_000;
 const MAX_KNOWN_TAGS = 200;
@@ -243,14 +244,15 @@ export function createApp({ config, devOrigin, restart, repos: repoOptions }: Ap
   );
 
   /** Tells the add-paper dialog what was pasted, before anything is downloaded. */
-  api.post('/papers/arxiv/lookup', json, async (req, res) => {
+  api.post('/papers/link/lookup', json, async (req, res) => {
     const inputs = req.body?.inputs;
-    if (!Array.isArray(inputs) || inputs.length > MAX_ARXIV_LOOKUP) throw new BadRequest(t('一次最多添加 {count} 篇', { count: MAX_ARXIV_LOOKUP }));
-    res.json(await lookupArxiv(vault, inputs.map(String)));
+    if (!Array.isArray(inputs) || inputs.length > MAX_LINK_LOOKUP) throw new BadRequest(t('一次最多添加 {count} 篇', { count: MAX_LINK_LOOKUP }));
+    res.json(await lookupPapers(vault, inputs.map(String)));
   });
 
-  api.post('/papers/arxiv', json, async (req, res) => {
-    const { meta, duplicate } = await importArxiv(vault, String(req.body?.input ?? '')).catch((err: Error) => {
+  /** An arXiv id or link, a DOI, or the address of any PDF or of a page that links to one. */
+  api.post('/papers/link', json, async (req, res) => {
+    const { meta, duplicate } = await importPaper(vault, String(req.body?.input ?? '')).catch((err: Error) => {
       throw new BadRequest(err.message);
     });
     jobs.send({ type: 'library' });
@@ -974,7 +976,7 @@ export function createApp({ config, devOrigin, restart, repos: repoOptions }: Ap
     runAgent,
     searchArxiv,
     lookupArxiv,
-    importArxiv,
+    importPaper,
     searchWeb,
     fetchPage,
     startBlog,

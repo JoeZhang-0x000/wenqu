@@ -14,6 +14,15 @@ type View = 'paper' | 'blog' | 'podcast';
 
 const toView = (tab?: string): View => (tab === 'blog' || tab === 'podcast' ? tab : 'paper');
 
+/** The site a paper came from, as a short label for its link. */
+function hostOf(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./, '');
+  } catch {
+    return url;
+  }
+}
+
 export function Reader({
   paperId,
   tab: routeTab,
@@ -110,6 +119,11 @@ export function Reader({
         {paper.arxivId && (
           <a className="source-link mono" href={`https://arxiv.org/abs/${paper.arxivId}`} target="_blank" rel="noreferrer" title={t('在 arXiv 上打开')}>
             arXiv:{paper.arxivId}<ExternalLink size={11} />
+          </a>
+        )}
+        {!paper.arxivId && paper.sourceUrl && (
+          <a className="source-link mono" href={paper.sourceUrl} target="_blank" rel="noreferrer" title={t('打开论文的来源')}>
+            {hostOf(paper.sourceUrl)}<ExternalLink size={11} />
           </a>
         )}
         <button className="icon reader-reveal" title={t('在文件管理器中显示')} onClick={() => api(`/papers/${paperId}/reveal`, { method: 'POST' }).catch(fail)}>

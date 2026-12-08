@@ -43,6 +43,9 @@ const ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,120}$/;
 export class NotFound extends Error {}
 export class BadRequest extends Error {}
 
+/** Only a web address, because it becomes a link in the reader, and this file can be edited by hand. */
+const readSourceUrl = (value: unknown): string | undefined => (typeof value === 'string' && /^https?:\/\/\S+$/i.test(value) ? value : undefined);
+
 export const withoutArxivVersion = (id: string) => id.replace(/v\d+$/, '');
 
 function assertId(id: string): string {
@@ -129,7 +132,7 @@ export class Vault {
     data: Buffer,
     sourceName: string,
     /** Known-good metadata, which wins over what can be guessed from the PDF. */
-    known?: Partial<Pick<PaperMeta, 'title' | 'authors' | 'year' | 'abstract' | 'arxivId'>>,
+    known?: Partial<Pick<PaperMeta, 'title' | 'authors' | 'year' | 'abstract' | 'arxivId' | 'sourceUrl'>>,
   ): Promise<{ meta: PaperMeta; duplicate: boolean }> {
     if (data.subarray(0, 1024).indexOf('%PDF-') === -1) throw new Error(t('这不是一个有效的 PDF 文件'));
     const sha256 = createHash('sha256').update(data).digest('hex');
@@ -159,6 +162,7 @@ export class Vault {
       pages: extract.pages.length,
       sha256,
       arxivId: known?.arxivId,
+      sourceUrl: known?.sourceUrl,
       sourceName: basename(sourceName),
       addedAt: new Date().toISOString(),
       textChars: extract.pages.reduce((n, p) => n + p.length, 0),
@@ -197,6 +201,7 @@ export class Vault {
       tags: normalizeTags(meta.tags),
       // The same goes for a link, which ends up in git's arguments and on disk.
       repo: readPaperRepo(meta.repo),
+      sourceUrl: readSourceUrl(meta.sourceUrl),
       blogCount: count('blogs'),
       podcastCount: count('podcasts'),
       hasThumb: Boolean(thumb),
@@ -263,6 +268,17 @@ export class Vault {
   /** Keeps what the paper has, and adds what still fits. */
   addTags(id: string, tags: string[]): PaperSummary {
     return this.updatePaper(id, { tags: normalizeTags([...this.getPaper(id).tags, ...tags]).slice(0, MAX_PAPER_TAGS) });
+  }
+
+  /** Finds the paper that was added from this web address. */
+  findSource(url: string, papers: PaperSummary[] = this.listPapers()): PaperSummary | undefined {
+    return papers.find((p) => p.sourceUrl === url);
+  }
+
+  /** Remembers a link a paper was added from, for a paper that doesn't have one yet. */
+  noteSource(id: string, url: string): void {
+    const meta = this.storedMeta(id);
+    if (!meta.sourceUrl) writeJson(join(this.paperDir(id), 'meta.json'), { ...meta, sourceUrl: url });
   }
 
   /** Finds an imported arXiv paper. Without a version in `arxivId`, any version matches. */

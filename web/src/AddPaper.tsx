@@ -1,7 +1,7 @@
 import { Check, CircleAlert, FileUp, Link2, Loader2, Upload, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { t } from '../../src/shared/i18n';
-import type { ArxivLookup, PaperSummary } from '../../src/shared/types';
+import type { PaperLookup, PaperSummary } from '../../src/shared/types';
 import { api, bumpLibrary, createStore, fail, paperHref, settingsStore, toast, useStore } from './lib';
 import { save } from './Settings';
 import { Switch } from './ui';
@@ -66,8 +66,18 @@ export async function importFiles(files: File[]) {
   }
 }
 
-/** Answers already known, so editing a list only asks arXiv about what is new. */
-const lookupCache = new Map<string, ArxivLookup>();
+/** Answers already known, so editing a list only asks the server about what is new. */
+const lookupCache = new Map<string, PaperLookup>();
+
+/** An address without its scheme, and with non-Latin text readable. */
+function readableLink(url: string): string {
+  const short = url.replace(/^https?:\/\//, '').replace(/\/$/, '');
+  try {
+    return decodeURI(short);
+  } catch {
+    return short;
+  }
+}
 
 /** One input per link or id, in the order pasted, without repeats. */
 const splitLinks = (text: string) => [...new Set(text.split(/[\s,，]+/).filter(Boolean))];
@@ -175,7 +185,7 @@ function FilePane() {
 }
 
 function LinkPane({ text, setText, onOpenPaper }: { text: string; setText(text: string): void; onOpenPaper(): void }) {
-  const [lookups, setLookups] = useState<ArxivLookup[]>();
+  const [lookups, setLookups] = useState<PaperLookup[]>();
   const [checking, setChecking] = useState(false);
   const inputs = splitLinks(text);
   const key = inputs.join('\n');
@@ -196,7 +206,7 @@ function LinkPane({ text, setText, onOpenPaper }: { text: string; setText(text: 
     let alive = true;
     setChecking(true);
     const timer = setTimeout(() => {
-      api<ArxivLookup[]>('/papers/arxiv/lookup', { body: { inputs: fresh } })
+      api<PaperLookup[]>('/papers/link/lookup', { body: { inputs: fresh } })
         .then((results) => {
           // `unknown` means arXiv couldn't answer, so it's worth asking again next time.
           const answered = new Map(results.map((r) => [r.input, r]));
@@ -212,7 +222,7 @@ function LinkPane({ text, setText, onOpenPaper }: { text: string; setText(text: 
     };
   }, [key]);
 
-  const addable = lookups?.filter((l) => l.id && !l.paperId && l.status !== 'missing') ?? [];
+  const addable = lookups?.filter((l) => (l.id || l.url) && !l.paperId && l.status !== 'missing') ?? [];
 
   const submit = () => {
     if (!addable.length) return;
@@ -221,7 +231,7 @@ function LinkPane({ text, setText, onOpenPaper }: { text: string; setText(text: 
     for (const lookup of addable) lookupCache.delete(lookup.input);
     void (async () => {
       for (const lookup of addable) {
-        await runImport(lookup.meta?.title ?? lookup.id!, () => api('/papers/arxiv', { body: { input: lookup.input, autoTag: autoTag() } }));
+        await runImport(lookup.meta?.title ?? lookup.id ?? readableLink(lookup.url!), () => api('/papers/link', { body: { input: lookup.input, autoTag: autoTag() } }));
       }
     })();
   };
@@ -232,7 +242,7 @@ function LinkPane({ text, setText, onOpenPaper }: { text: string; setText(text: 
         autoFocus
         rows={3}
         aria-label={t('论文链接')}
-        placeholder={'https://arxiv.org/abs/1706.03762\n2005.14165'}
+        placeholder={'https://arxiv.org/abs/1706.03762\nhttps://openreview.net/forum?id=…\nhttps://example.com/paper.pdf'}
         value={text}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => {
@@ -242,8 +252,8 @@ function LinkPane({ text, setText, onOpenPaper }: { text: string; setText(text: 
           }
         }}
       />
-      <p className="muted small">{t('目前支持 arXiv 的链接或编号，一次可以粘贴多个。')}</p>
-      {checking && <p className="muted small add-paper-checking"><Loader2 size={13} className="spin" />{t('正在查询 arXiv')}</p>}
+      <p className="muted small">{t('任何 PDF 的链接都可以：arXiv 链接或编号、DOI、PDF 直链，或者论文所在的页面（期刊、会议、OpenReview 等），一次可以粘贴多个。')}</p>
+      {checking && <p className="muted small add-paper-checking"><Loader2 size={13} className="spin" />{t('正在查询')}</p>}
       {lookups && (
         <ul className="lookup-list">
           {lookups.map((l) => <LookupRow key={l.input} lookup={l} onOpenPaper={onOpenPaper} />)}
@@ -258,9 +268,19 @@ function LinkPane({ text, setText, onOpenPaper }: { text: string; setText(text: 
   );
 }
 
-function LookupRow({ lookup, onOpenPaper }: { lookup: ArxivLookup; onOpenPaper(): void }) {
+function LookupRow({ lookup, onOpenPaper }: { lookup: PaperLookup; onOpenPaper(): void }) {
   if (lookup.status === 'invalid') {
-    return <li className="lookup-row"><b>{lookup.input}</b><span className="over small">{t('这不是有效的 arXiv 链接或编号')}</span></li>;
+    return <li className="lookup-row"><b>{lookup.input}</b><span className="over small">{t('这不是有效的链接、DOI 或 arXiv 编号')}</span></li>;
+  }
+  if (lookup.status === 'link') {
+    return (
+      <li className="lookup-row">
+        <b className="mono lookup-link">{readableLink(lookup.url!)}</b>
+        {lookup.paperId
+          ? <a className="small" href={paperHref(lookup.paperId)} onClick={onOpenPaper}>{t('已在书架中')}</a>
+          : <span className="muted small">{t('添加时下载；如果是论文页面，会从中找到 PDF')}</span>}
+      </li>
+    );
   }
   if (lookup.status === 'missing') {
     return <li className="lookup-row"><b>{lookup.input}</b><span className="over small">{t('arXiv 上找不到 {id}', { id: lookup.id! })}</span></li>;

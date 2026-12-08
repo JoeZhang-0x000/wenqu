@@ -14,7 +14,7 @@ PDFs are rendered by pdf.js, with search, zoom and a night mode. Math is display
 
 ### Chat
 
-The chat beside a paper is the assistant, with that paper open in front of it. It answers from the paper's full text and cites pages, and it can do everything the **Assistant** page can: tag this paper or correct its details, find related work on arXiv and add it to your library, or generate a post or episode. It asks before changing anything, with the same cards as the assistant page.
+The chat beside a paper is the assistant, with that paper open in front of it. It answers from the paper's full text and cites pages, and it can do everything the **Assistant** page can: tag this paper or correct its details, find related work and add it to your library, or generate a post or episode. It asks before changing anything, with the same cards as the assistant page.
 
 Conversations are kept per paper. Open the history to return to an earlier one or delete it. They also appear on the **Assistant** page, marked with their paper. Chats from earlier versions move over automatically the first time you open their paper.
 
@@ -73,7 +73,7 @@ Tags group papers by whatever you care about, and the row above the shelf filter
 - **By hand:** open a paper and click the tag icon in the top bar.
 - **With an agent:** the same panel has **Generate with agent**, which adds a few tags from the paper's title, abstract and opening pages. It reuses tags you already have where they fit.
 - **When adding a paper:** turn on **Generate tags with the agent when adding papers** in the add-paper dialog or under **Settings → General**. It's off by default, and it covers dropped files too.
-- **Through the assistant:** ask it to tag your untagged papers, or to clean up the tags on a topic. Tags it wants to give a paper it adds from arXiv appear on the same card you approve.
+- **Through the assistant:** ask it to tag your untagged papers, or to clean up the tags on a topic. Tags it wants to give a paper it adds appear on the same card you approve.
 
 Tags that differ only in case count as one, so `llm` takes the spelling already in your library.
 
@@ -96,7 +96,7 @@ Nothing happens to your library without you. Each request shows up as a card wri
 | Search arXiv or the web | Not needed, because it changes nothing |
 | Open a web page or PDF | Not needed for a page on a site you wrote in the chat, or for an address from a search result or a page it opened. Any other address it asks for first |
 
-Results from an arXiv search can also be added with their own **Add** button. The assistant can add papers from arXiv only, so use **Add paper** for local PDFs. Give it a project page or blog post instead, and it reads the page to find the paper's arXiv id, often in a citation near the end. To stop a batch, press stop in the chat, which also stops any generation it started.
+Results from an arXiv search can also be added with their own **Add** button. The assistant can add any paper with a PDF on the web, not only arXiv: give it an arXiv id, a DOI, a link to the PDF, or the paper's page at a journal, conference, OpenReview or anywhere else, and it finds the PDF there. The card shows the address it will be downloaded from. Give it a project page or blog post, and it reads the page to find the paper. Local PDFs go through **Add paper**. To stop a batch, press stop in the chat, which also stops any generation it started.
 
 When a turn is finished and nothing is waiting for approval, the assistant can offer a few next steps as buttons under its reply. Clicking one sends it as your next message and nothing more, so any change it leads to still needs your approval.
 
@@ -116,7 +116,7 @@ When `origin/main` has new commits, a bar at the top of the page offers **Update
 
 ```text
 wenqu [start] [--vault <dir>] [--port <n>] [--no-open]       Start the server and open a browser
-wenqu add <file.pdf|arXiv link or id...> [--vault <dir>]     Import papers
+wenqu add <file.pdf|link...> [--vault <dir>]                 Import papers: local PDFs, arXiv links or ids, DOIs, or links to PDFs or paper pages
 ```
 
 ```bash
@@ -131,7 +131,7 @@ Settings are stored in `~/.config/wenqu/config.json` (mode 600). You will normal
 |---|---|
 | `DOUBAO_API_KEY` | Doubao API key; takes precedence over the config file |
 | `WENQU_CONFIG_DIR` | Location of the config directory |
-| `NODE_USE_ENV_PROXY=1` with `HTTPS_PROXY` | Send arXiv downloads and the assistant's web requests through a proxy (Node 24 or later) |
+| `NODE_USE_ENV_PROXY=1` with `HTTPS_PROXY` | Send paper downloads and the assistant's web requests through a proxy (Node 24 or later) |
 
 ## Your data
 
@@ -186,7 +186,7 @@ Paper content is sent to the agent service you choose, and so are the parts of a
 - **The assistant can only ask.** Its agent has no tools either. It writes down what it wants to do, and the server checks the request, describes it to you from the app's own data, and runs only what you approve. A paper with hidden instructions can at most put a request in front of you, so read the card before approving. Your library's details go to the agent service without asking. Searching arXiv or the web doesn't ask first either, so a query could carry a little text from something the assistant has read; every query is shown in the chat, and goes only to arXiv or the search engine. It opens a web page without asking only when the address is on a site you wrote, or came exactly as it is from a search result or a page it opened, so it can't make up an address that carries your data away without a card. Pages are opened by the server, never on this computer or your local network, and what they say reaches the agent as data, like a paper.
 - **Repositories are untrusted too.** A linked repository is only fetched when you click, only from `https://github.com/<owner>/<repo>` with both parts strictly checked, and never with a shell. Clones are bare, with no working tree, so its symlinks and hooks can't do anything, and files are read out of git's object store. The agent has no shell or real tools: it can only ask the server to list, read or search that one repository at that one commit, and it can't choose another repository or a URL. Results reach it marked as data, but a README addressed to an AI can still sway its answer, so treat answers with the same care as the repository itself. What it reads goes to your agent service, so don't link anything you wouldn't send there. Your git settings still apply, so a private repository your git can reach can be linked.
 - **Output is sanitized.** Agent output passes through DOMPurify before rendering, and only the app's own images load, which stops content from leaking through remote image URLs.
-- **Imports are restricted.** arXiv import only downloads from `arxiv.org`. Papers are only ever added from there, even when the assistant found them on another page.
+- **Imports come from public addresses.** A paper can be added from any public web address, and the assistant asks before adding one, showing where it will come from. Downloads are made by the server, checked at every redirect, and never reach this computer or your local network. Only a file that is really a PDF is added.
 
 If you find a security issue, please contact the maintainers privately instead of disclosing it publicly.
 
@@ -208,7 +208,7 @@ If you find a security issue, please contact the maintainers privately instead o
   - The agent only reads the code. It runs nothing, so it can't confirm that the code behaves as written or reproduces the paper's results.
   - Detection can miss a repository, for example when a line break in the PDF loses a hyphen in its name, and can rank a dependency first. Repositories over 500 MB aren't fetched.
   - Each question gets up to 8 steps, and each step starts the CLI again, so these answers are slower and use more of your agent quota. Citations can't link to a path containing `[` or `]`.
-- **Assistant:** adds papers from arXiv only, can't add local PDFs or PDFs from other sites itself, and reads web pages as text without running their scripts. It searches the web by reading search engines' result pages, which sometimes turn it away. It has no notion of citations between papers, so "related" comes from keyword search. Each step starts its CLI again, so long conversations are slow and use more of your agent quota.
+- **Assistant:** can't add local PDFs itself, and reads web pages as text without running their scripts, so a PDF that a site only serves to a browser that runs scripts, signs in or passes a bot check can't be added from there; download it and use **Add paper**. It searches the web by reading search engines' result pages, which sometimes turn it away. It has no notion of citations between papers, so "related" comes from keyword search. Each step starts its CLI again, so long conversations are slow and use more of your agent quota.
 
 AI-generated content can be wrong, so check it against the source before publishing. Before reusing a paper's text or figures, also confirm what its license allows.
 

@@ -203,6 +203,8 @@ export interface PaperMeta {
   pages: number;
   sha256: string;
   arxivId?: string;
+  /** The web address a paper was added from, when it came from a link that isn't arXiv. */
+  sourceUrl?: string;
   sourceName: string;
   addedAt: string;
   textChars: number;
@@ -265,12 +267,17 @@ export function countTags(papers: { tags: string[] }[]): TagCount[] {
 
 export type ArxivMeta = Required<Pick<PaperMeta, 'title' | 'authors' | 'arxivId'>> & Pick<PaperMeta, 'year' | 'abstract'>;
 
-export interface ArxivLookup {
+export interface PaperLookup {
   input: string;
   /** The arXiv id this input names, or null if it doesn't name one. */
   id: string | null;
-  /** `unknown` means arXiv couldn't be asked, which doesn't stop an import. */
-  status: 'invalid' | 'found' | 'missing' | 'unknown';
+  /** For any other link, such as a DOI, a PDF or a paper's page: the address it is fetched from when added. */
+  url?: string;
+  /**
+   * `unknown` means arXiv couldn't be asked, which doesn't stop an import. `link` is an address
+   * that isn't on arXiv, which is only opened when the paper is added.
+   */
+  status: 'invalid' | 'found' | 'missing' | 'unknown' | 'link';
   meta?: ArxivMeta;
   /** Set when the paper is already in the vault. */
   paperId?: string;

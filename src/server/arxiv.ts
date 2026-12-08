@@ -1,5 +1,5 @@
 import { t } from '../shared/i18n.js';
-import type { ArxivHit, ArxivLookup, ArxivMeta } from '../shared/types.js';
+import type { ArxivHit, PaperLookup, ArxivMeta } from '../shared/types.js';
 import { withoutArxivVersion, type Vault } from './vault.js';
 
 const USER_AGENT = 'wenqu/0.1';
@@ -127,9 +127,9 @@ const SEARCH_TIMEOUT_MS = 30_000;
  * What each input refers to, before anything is downloaded. The metadata is only a
  * preview, so when arXiv can't be reached the ids still come back and can be imported.
  */
-export async function lookupArxiv(vault: Vault, inputs: string[]): Promise<ArxivLookup[]> {
+export async function lookupArxiv(vault: Vault, inputs: string[]): Promise<PaperLookup[]> {
   const papers = vault.listPapers();
-  const results: ArxivLookup[] = inputs.map((input) => {
+  const results: PaperLookup[] = inputs.map((input) => {
     const id = parseArxivInput(input);
     return { input, id, paperId: id ? vault.findArxiv(id, papers)?.id : undefined, status: id ? 'unknown' : 'invalid' };
   });
