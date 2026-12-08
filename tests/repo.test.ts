@@ -458,7 +458,8 @@ describe('the link in the vault', () => {
 
   it('knows every field reading adds', async () => {
     const saved = await readMeta();
-    const added = Object.keys(vault.getPaper(id)).filter((key) => !(key in saved) && key !== 'repo');
+    // A link and a source address are stored fields, read through a check that names them even when there are none.
+    const added = Object.keys(vault.getPaper(id)).filter((key) => !(key in saved) && key !== 'repo' && key !== 'sourceUrl');
     expect(added.sort()).toEqual([...COMPUTED].sort());
   });
 

@@ -884,6 +884,7 @@ button.line:hover { background: var(--paper-3); }
 .lookup-list, .import-list { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .lookup-row { display: flex; flex-direction: column; gap: 1px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; overflow-wrap: anywhere; }
 .lookup-row b { font-weight: 600; line-height: 1.35; }
+.lookup-row b.lookup-link { font-size: 12.5px; font-weight: 500; }
 .lookup-row a { color: var(--signal); }
 .import-row { display: flex; align-items: flex-start; gap: 8px; padding: 7px 2px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 .import-row > svg { flex: none; margin-top: 3px; }

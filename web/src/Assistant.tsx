@@ -163,7 +163,7 @@ function Conversation({ sessionId }: { sessionId?: string }) {
             <div className="chat-empty">
               <p className="serif">{t('整个书架，一起打理。')}</p>
               <p className="muted">
-                {t('助手能查看和整理书架里的所有论文，在 arXiv 上找相近的工作，也能批量生成内容。')}
+                {t('助手能查看和整理书架里的所有论文，在 arXiv 和网上找相近的工作并加入书架，也能批量生成内容。')}
                 {settings.assistant.autoApproveReads ? t('它改动书架之前会先征得你的同意。') : t('它读取论文全文或改动书架之前会先征得你的同意。')}
               </p>
               <MessageChips items={starters()} disabled={!draftHarness} onPick={(s) => send(s, true)} />
@@ -511,7 +511,7 @@ function Hit({ hit }: { hit: ArxivHit }) {
   const add = async () => {
     setBusy(true);
     try {
-      const { paper, duplicate } = await api<{ paper: PaperSummary; duplicate: boolean }>('/papers/arxiv', { body: { input: hit.arxivId, autoTag: settingsStore.get()?.library.autoTag } });
+      const { paper, duplicate } = await api<{ paper: PaperSummary; duplicate: boolean }>('/papers/link', { body: { input: hit.arxivId, autoTag: settingsStore.get()?.library.autoTag } });
       setAdded(paper.id);
       toast(duplicate ? t('已经在库里：{title}', { title: paper.title }) : t('已导入：{title}', { title: paper.title }));
       bumpLibrary();

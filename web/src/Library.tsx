@@ -225,7 +225,7 @@ export function Library() {
           <span className="muted">{t('或者点击选择 PDF。也可以在终端运行')} <code>wenqu add paper.pdf</code></span>
         </button>
         <div className="empty-arxiv">
-          <button className="btn" onClick={() => openAddPaper('link')}><Link2 size={14} />{t('用 arXiv 链接添加')}</button>
+          <button className="btn" onClick={() => openAddPaper('link')}><Link2 size={14} />{t('用链接添加')}</button>
         </div>
       </div>
     );

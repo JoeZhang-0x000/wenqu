@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { getLocale, setLocale, t, type Locale } from '../shared/i18n.js';
-import { importArxiv, parseArxivInput } from './arxiv.js';
+import { importPaper, parsePaperLink } from './link.js';
 import { Config } from './config.js';
 import { createApp, listen } from './server.js';
 import { restartServer } from './update.js';
@@ -15,8 +15,9 @@ const HELP = {
 
 Usage
   wenqu [start] [options]             Start the server and open a browser
-  wenqu add <file.pdf|arXiv link or ID...>
-                                      Import papers into the vault
+  wenqu add <file.pdf|link...>        Import papers into the vault: local PDFs,
+                                      arXiv links or IDs, DOIs, or a link to
+                                      any PDF or to a paper's page
 
 Options
   --vault <dir>    Vault folder for this run
@@ -29,8 +30,8 @@ Options
 
 用法
   wenqu [start] [选项]                启动服务并打开浏览器
-  wenqu add <file.pdf|arXiv链接或编号...>
-                                      把论文导入 Vault
+  wenqu add <file.pdf|链接...>        把论文导入 Vault：本地 PDF、arXiv 链接或
+                                      编号、DOI，或任何 PDF 或论文页面的链接
 
 选项
   --vault <dir>    本次运行使用的 Vault 目录
@@ -88,13 +89,13 @@ async function main(): Promise<void> {
   if (uiLanguage !== 'auto') setLocale(uiLanguage);
 
   if (command === 'add') {
-    if (!rest.length) throw new Error(t('请提供至少一个 PDF 路径或 arXiv 链接'));
+    if (!rest.length) throw new Error(t('请提供至少一个 PDF 路径或链接'));
     const vault = new Vault(config.get().vaultPath);
     for (const file of rest) {
-      if (!existsSync(file) && !parseArxivInput(file)) throw new Error(t('找不到文件 {file}，它也不是有效的 arXiv 链接或编号', { file }));
+      if (!existsSync(file) && !parsePaperLink(file)) throw new Error(t('找不到文件 {file}，它也不是有效的链接、DOI 或 arXiv 编号', { file }));
       const { meta, duplicate } = existsSync(file)
         ? await vault.importPdf(readFileSync(resolve(file)), basename(file))
-        : await importArxiv(vault, file);
+        : await importPaper(vault, file);
       console.log(`${duplicate ? t('已存在') : t('已导入')}  ${meta.title}  (${t('{count} 页', { count: meta.pages })})`);
     }
     return;
